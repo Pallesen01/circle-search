@@ -19,8 +19,8 @@ android {
         applicationId = "com.dpallesen.circle"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -50,8 +50,8 @@ android {
     // Compress native code: GeckoView's engine is ~150 MB uncompressed.
     packaging { jniLibs { useLegacyPackaging = true } }
 
-    // OCR data must stay uncompressed so it can be copied out quickly.
-    androidResources { noCompress += "traineddata" }
+    // OCR models are read straight from the APK.
+    androidResources { noCompress += "onnx" }
 }
 
 // Keep Google's libraries out. GeckoView only uses Play Services FIDO for passkeys.
@@ -62,6 +62,6 @@ configurations.configureEach {
 
 dependencies {
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411")
-    implementation("cz.adaptech.tesseract4android:tesseract4android-openmp:4.9.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     testImplementation("junit:junit:4.13.2")
 }
