@@ -1,5 +1,6 @@
 package com.dpallesen.circle.ui
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -18,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -33,7 +35,8 @@ import kotlin.math.abs
 
 /**
  * Full-screen overlay: the frozen screenshot, word highlights drawn where the text is,
- * and a bottom sheet with the query, actions and search results.
+ * and a draggable bottom sheet with the query, actions and search results. The screenshot
+ * slides up when needed so the selection stays visible above the sheet.
  * Everything the listener receives is in screen pixels.
  */
 @SuppressLint("ViewConstructor")
@@ -45,7 +48,6 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onQuerySubmitted(text: String)
         fun onEngineToggle()
         fun onCopy(text: String)
-        fun onSaveImage()
         fun onOpenInBrowser(text: String)
         fun onClose()
     }
@@ -57,6 +59,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val message = TextView(context)
     private val progress = ProgressBar(context)
     private val hint = TextView(context)
+    private var sheetFraction = DEFAULT_SHEET
+    private var shiftAnim: ValueAnimator? = null
 
     /** The session puts the results view in here. */
     val resultsHolder = FrameLayout(context)
@@ -87,9 +91,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         buildSheet()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildSheet() {
         sheet.orientation = LinearLayout.VERTICAL
-        sheet.setPadding(dp(12), dp(8), dp(12), 0)
+        sheet.setPadding(dp(12), 0, dp(12), 0)
         sheet.background = GradientDrawable().apply {
             setColor(0xFF1F1F23.toInt())
             cornerRadii = floatArrayOf(dp(24f), dp(24f), dp(24f), dp(24f), 0f, 0f, 0f, 0f)
@@ -97,8 +102,11 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         sheet.visibility = GONE
         sheet.isClickable = true // touches on the sheet must not start a new selection
 
-        val handle = View(context).apply { background = pill(0xFF5F6368.toInt()) }
-        sheet.addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8) })
+        // Drag strip: drag up or down to resize the sheet.
+        val strip = FrameLayout(context)
+        strip.addView(View(context).apply { background = pill(0xFF8E9196.toInt()) }, LayoutParams(dp(40), dp(5), Gravity.CENTER))
+        strip.setOnTouchListener { _, e -> dragSheet(e) }
+        sheet.addView(strip, LinearLayout.LayoutParams(MATCH_PARENT, dp(28)))
 
         queryField.setTextColor(Color.WHITE)
         queryField.setHintTextColor(0xFF9AA0A6.toInt())
@@ -122,12 +130,13 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         val row = LinearLayout(context)
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(0, dp(8), 0, dp(8))
+        // The row also works as a drag handle.
+        row.setOnTouchListener { _, e -> dragSheet(e) }
         styleChip(engineButton)
         engineButton.setOnClickListener { listener.onEngineToggle() }
         row.addView(engineButton, chip(first = true))
         row.addView(Button(context).also { styleChip(it); it.text = "Copy"; it.setOnClickListener { listener.onCopy(queryField.text.toString()) } }, chip())
-        row.addView(Button(context).also { styleChip(it); it.text = "Save image"; it.setOnClickListener { listener.onSaveImage() } }, chip())
-        row.addView(Button(context).also { styleChip(it); it.text = "Open"; it.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) } }, chip())
+        row.addView(Button(context).also { styleChip(it); it.text = "Open in browser"; it.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) } }, chip())
         sheet.addView(row)
 
         resultsHolder.setBackgroundColor(Color.WHITE)
@@ -136,6 +145,46 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         addView(sheet, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
 
+    // --- sheet dragging ---
+
+    private var dragStartY = 0f
+    private var dragStartHeight = 0
+    private var dragging = false
+
+    private fun dragSheet(e: MotionEvent): Boolean {
+        if (resultsHolder.visibility != VISIBLE) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartY = e.rawY
+                dragStartHeight = sheet.height
+                dragging = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = e.rawY - dragStartY
+                if (!dragging && abs(dy) > dp(6)) dragging = true
+                if (dragging) {
+                    val h = (dragStartHeight - dy).toInt().coerceIn(minSheet(), (heightPx() * MAX_SHEET).toInt())
+                    sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply { height = h }
+                    sheetFraction = h.toFloat() / heightPx()
+                    keepSelectionVisible(animate = false, sheetTop = heightPx() - h)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!dragging) return false // let taps reach the chips
+                dragging = false
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Smallest sheet: drag strip, query and chips, with the results hidden below. */
+    private fun minSheet() = dp(28 + 48 + 56)
+
+    // --- public API ---
+
     fun setEngine(e: Engine) {
         engineButton.text = e.label
     }
@@ -143,11 +192,13 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     fun reset() {
         shotView.setShot(null)
         shotView.clear()
+        shotView.setShift(0f)
         sheet.visibility = GONE
         message.visibility = GONE
         progress.visibility = GONE
         hint.visibility = GONE
         queryField.setText("")
+        sheetFraction = DEFAULT_SHEET
     }
 
     fun setScreenshot(b: Bitmap) {
@@ -181,17 +232,34 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             queryField.setSelection(queryField.text.length)
         }
         resultsHolder.visibility = if (withResults) VISIBLE else GONE
-        sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply {
-            height = if (withResults) (height().coerceAtLeast(1) * 0.62f).toInt() else WRAP_CONTENT
-        }
+        val h = if (withResults) (heightPx() * sheetFraction).toInt().coerceAtLeast(minSheet()) else WRAP_CONTENT
+        sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply { height = h }
         sheet.visibility = VISIBLE
+        val top = if (h > 0) heightPx() - h else heightPx() - dp(140)
+        keepSelectionVisible(animate = true, sheetTop = top)
     }
 
-    fun hideSheet() {
-        sheet.visibility = GONE
+    /** Slides the screenshot up so the selection sits just above the sheet (never below its start). */
+    private fun keepSelectionVisible(animate: Boolean, sheetTop: Int) {
+        val sel = shotView.selectionBounds() ?: return
+        val margin = dp(16)
+        val topLimit = dp(56) // keep clear of the status bar
+        var target = (sheetTop - margin - sel.bottom).coerceAtMost(0f)
+        target = target.coerceAtLeast(topLimit - sel.top).coerceAtMost(0f)
+        shiftAnim?.cancel()
+        if (!animate) {
+            shotView.setShift(target)
+            return
+        }
+        shiftAnim = ValueAnimator.ofFloat(shotView.shift, target).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { shotView.setShift(it.animatedValue as Float) }
+            start()
+        }
     }
 
-    private fun height() = if (height > 0) height else resources.displayMetrics.heightPixels
+    private fun heightPx() = if (height > 0) height else resources.displayMetrics.heightPixels
 
     private fun hideKeyboard(v: View) {
         context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
@@ -217,15 +285,20 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 
-    /** Draws the screenshot, the finger stroke and the word highlights; turns touches into selections. */
+    /**
+     * Draws the screenshot (shifted up by [shift] pixels when needed), the finger stroke and
+     * the word highlights; turns touches into selections in screen pixels.
+     */
     private inner class ShotView(context: Context) : View(context) {
         private var shot: Bitmap? = null
-        private val path = Path()
+        private val path = Path() // in view coordinates, as drawn by the finger
         private val xs = mutableListOf<Float>()
         private val ys = mutableListOf<Float>()
-        private var words: List<RectF> = emptyList()
+        private var words: List<RectF> = emptyList() // in unshifted view coordinates
         private var frame: RectF? = null
         private val loc = IntArray(2)
+        var shift = 0f
+            private set
 
         private val dim = Paint().apply { color = 0x55000000 }
         private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -241,8 +314,17 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
 
         fun setShot(b: Bitmap?) { shot = b; invalidate() }
 
+        fun setShift(s: Float) { shift = s; invalidate() }
+
         fun clear() {
             path.reset(); xs.clear(); ys.clear(); words = emptyList(); frame = null; invalidate()
+        }
+
+        /** Bounds of the highlighted words (or frame), in unshifted view coordinates. */
+        fun selectionBounds(): RectF? {
+            val rects = if (words.isNotEmpty()) words else listOfNotNull(frame)
+            if (rects.isEmpty()) return null
+            return RectF(rects.minOf { it.left }, rects.minOf { it.top }, rects.maxOf { it.right }, rects.maxOf { it.bottom })
         }
 
         fun highlight(selected: List<Box>, f: Box?) {
@@ -260,17 +342,20 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
             val s = maxOf(screenW, width).toFloat() / b.width
             canvas.save()
+            canvas.translate(0f, shift)
+            canvas.save()
             canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
             canvas.scale(s, s)
             canvas.drawBitmap(b, 0f, 0f, null)
             canvas.restore()
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dim)
+            canvas.drawRect(0f, -shift, width.toFloat(), height.toFloat() - shift, dim)
             val r = dp(6f)
             for (w in words) {
                 canvas.drawRoundRect(w, r, r, wordFill)
                 canvas.drawRoundRect(w, r, r, wordEdge)
             }
             frame?.let { canvas.drawRoundRect(it, dp(12f), dp(12f), frameEdge) }
+            canvas.restore()
             canvas.drawPath(path, glow)
             canvas.drawPath(path, stroke)
         }
@@ -291,13 +376,15 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
                 MotionEvent.ACTION_UP -> {
                     xs.add(e.x); ys.add(e.y)
                     getLocationOnScreen(loc)
+                    // Convert from what's drawn (shifted) back to the screenshot's screen position.
+                    val dy = loc[1] - shift.toInt()
                     val box = Box.around(xs, ys)
                     if (box == null || (abs(box.width) < TextSelection.TAP_SLOP && abs(box.height) < TextSelection.TAP_SLOP)) {
                         path.reset()
-                        listener.onSelect(null, e.x.toInt() + loc[0], e.y.toInt() + loc[1])
+                        listener.onSelect(null, e.x.toInt() + loc[0], e.y.toInt() + dy)
                     } else {
                         words = emptyList(); frame = null
-                        listener.onSelect(Box(box.left + loc[0], box.top + loc[1], box.right + loc[0], box.bottom + loc[1]), 0, 0)
+                        listener.onSelect(Box(box.left + loc[0], box.top + dy, box.right + loc[0], box.bottom + dy), 0, 0)
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> path.reset()
@@ -305,5 +392,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             invalidate()
             return true
         }
+    }
+
+    private companion object {
+        const val DEFAULT_SHEET = 0.55f
+        const val MAX_SHEET = 0.92f
     }
 }

@@ -12,7 +12,7 @@ import java.io.File
 /** On-device OCR with Tesseract (no network, no Google). Call from a background thread. */
 object Ocr {
     private const val LANG = "eng"
-    private const val MIN_CONFIDENCE = 40f
+    private const val MIN_CONFIDENCE = 25f
     private var api: TessBaseAPI? = null
 
     /** Opens Tesseract ahead of time so the first circle is quick. */
@@ -98,7 +98,9 @@ object Ocr {
     private fun open(context: Context): TessBaseAPI {
         val root = File(context.filesDir, "ocr")
         val data = File(root, "tessdata/$LANG.traineddata")
-        if (!data.exists() || data.length() == 0L) {
+        // The asset is stored uncompressed, so its length is known; a different length means the model changed.
+        val bundled = context.assets.openFd("tessdata/$LANG.traineddata").use { it.length }
+        if (!data.exists() || data.length() != bundled) {
             data.parentFile?.mkdirs()
             val tmp = File(data.path + ".tmp")
             context.assets.open("tessdata/$LANG.traineddata").use { i -> tmp.outputStream().use { i.copyTo(it) } }

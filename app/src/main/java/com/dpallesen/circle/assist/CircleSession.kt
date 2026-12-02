@@ -2,17 +2,14 @@ package com.dpallesen.circle.assist
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.service.voice.VoiceInteractionSession
 import android.util.Log
 import android.view.View
@@ -26,6 +23,7 @@ import com.dpallesen.circle.search.ResultsView
 import com.dpallesen.circle.text.AssistReader
 import com.dpallesen.circle.text.Box
 import com.dpallesen.circle.text.Ocr
+import com.dpallesen.circle.text.TextAlign
 import com.dpallesen.circle.text.TextNode
 import com.dpallesen.circle.text.TextSelection
 import com.dpallesen.circle.ui.CircleView
@@ -195,7 +193,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun update() {
-        val text = TextSelection.join(selected.toList())
+        // Positions come from OCR; spelling comes from the app's own text where it reports it.
+        val text = TextAlign.refine(selected.toList(), candidates, nodes)
         view.highlight(selected.map { it.box }, if (selected.isEmpty()) region else null)
         currentQuery = TextSelection.toQuery(text)
         view.showSheet(currentQuery, withResults = currentQuery.isNotEmpty())
@@ -228,39 +227,6 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         if (text.isBlank()) return
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Circle", text))
         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-    }
-
-    override fun onSaveImage() {
-        val b = shot ?: return
-        val area = region
-        worker.execute {
-            val ok = runCatching {
-                val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
-                val f = b.width.toFloat() / maxOf(screenW, b.width)
-                val r = area?.let { Box((it.left * f).toInt(), (it.top * f).toInt(), (it.right * f).toInt(), (it.bottom * f).toInt()).clampTo(b.width, b.height) }
-                val img = if (r == null || r.width < 8 || r.height < 8) b else Bitmap.createBitmap(b, r.left, r.top, r.width, r.height)
-                saveToPictures(img)
-            }.onFailure { Log.e(TAG, "Save failed", it) }.isSuccess
-            main.post { Toast.makeText(context, if (ok) "Saved to Pictures/Circle" else "Couldn't save the image", Toast.LENGTH_SHORT).show() }
-        }
-    }
-
-    private fun saveToPictures(img: Bitmap) {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "Circle_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Circle")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("insert failed")
-        try {
-            resolver.openOutputStream(uri)?.use { img.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: error("no stream")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null)
-            throw e
-        }
     }
 
     override fun onOpenInBrowser(text: String) {
