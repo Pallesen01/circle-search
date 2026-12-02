@@ -59,6 +59,18 @@ class TextSelectionTest {
         assertNull(TextSelection.nodeAt(nodes, 2000, 2000))
     }
 
+    @Test fun wordsInUsesCentres() {
+        val words = listOf(n("in", 100, 100, 140, 120), n("half", 180, 100, 260, 120), n("out", 400, 100, 440, 120))
+        assertEquals(listOf("in"), TextSelection.wordsIn(words, Box(90, 90, 210, 130)).map { it.text })
+    }
+
+    @Test fun wordNearPicksClosestWithinSlop() {
+        val words = listOf(n("left", 100, 100, 160, 120), n("right", 180, 100, 240, 120))
+        assertEquals("right", TextSelection.wordNear(words, 175, 110)?.text)
+        assertEquals("left", TextSelection.wordNear(words, 120, 140)?.text)
+        assertNull(TextSelection.wordNear(words, 120, 300))
+    }
+
     @Test fun strokeBounds() {
         assertEquals(Box(10, 20, 51, 81), Box.around(listOf(10f, 50f, 30f), listOf(20f, 40f, 80f)))
         assertNull(Box.around(emptyList(), emptyList()))

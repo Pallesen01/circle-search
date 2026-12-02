@@ -56,6 +56,15 @@ object TextSelection {
             )
     }
 
+    /** OCR words inside a circled area: the word's centre must be inside it. */
+    fun wordsIn(words: List<TextNode>, sel: Box): List<TextNode> =
+        words.filter { it.text.isNotBlank() && sel.contains(it.box.centerX, it.box.centerY) }
+
+    /** For a tap on OCR words: the word under the finger, or the nearest one within [slop] pixels. */
+    fun wordNear(words: List<TextNode>, x: Int, y: Int, slop: Int = 30): TextNode? =
+        words.filter { it.box.padded(slop).contains(x, y) }
+            .minByOrNull { val dx = (it.box.centerX - x).toLong(); val dy = (it.box.centerY - y).toLong(); dx * dx + dy * dy }
+
     /** For a tap: the smallest node under the finger. */
     fun nodeAt(nodes: List<TextNode>, x: Int, y: Int): TextNode? =
         nodes.filter { it.text.isNotBlank() && it.box.contains(x, y) }.minByOrNull { it.box.area }

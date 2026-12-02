@@ -11,14 +11,16 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.dpallesen.circle"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.dpallesen.circle"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -45,11 +47,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Compress native code: GeckoView's engine is ~150 MB uncompressed.
+    packaging { jniLibs { useLegacyPackaging = true } }
+
     // OCR data must stay uncompressed so it can be copied out quickly.
     androidResources { noCompress += "traineddata" }
 }
 
+// Keep Google's libraries out. GeckoView only uses Play Services FIDO for passkeys.
+configurations.configureEach {
+    exclude(group = "com.google.android.gms")
+    exclude(group = "com.google.firebase")
+}
+
 dependencies {
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411")
     implementation("cz.adaptech.tesseract4android:tesseract4android-openmp:4.9.0")
     testImplementation("junit:junit:4.13.2")
 }

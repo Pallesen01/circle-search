@@ -14,7 +14,6 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import com.dpallesen.circle.search.Engine
 
@@ -31,7 +30,7 @@ class SettingsActivity : Activity() {
 
         col.addView(text("Circle", 28f))
         col.addView(text("Long-press the home button (or swipe up from a bottom corner), then circle or tap text. " +
-            "Text is read on your phone and searched in your browser. Nothing is uploaded by this app.", 15f, top = 8))
+            "Text is read on your phone. Only your search goes online, to the search engine you pick.", 15f, top = 8))
 
         status = text("", 15f, top = 24)
         col.addView(status)
@@ -42,6 +41,7 @@ class SettingsActivity : Activity() {
         col.addView(text("In the assistant settings, also turn on \"Use screenshot\" and \"Analyse text on screen\".", 13f, top = 4))
 
         col.addView(text("Search engine", 18f, top = 32))
+        col.addView(text("Results show inside Circle. Brave may sometimes ask you to prove you're not a bot.", 13f, top = 4))
         val group = RadioGroup(this)
         Engine.entries.forEach { e ->
             group.addView(RadioButton(this).apply {
@@ -54,12 +54,6 @@ class SettingsActivity : Activity() {
         group.setOnCheckedChangeListener { _, id -> Prefs.setEngine(this, Engine.entries[id - 1]) }
         col.addView(group)
 
-        col.addView(Switch(this).apply {
-            text = "Search straight away (skip the text sheet)"
-            textSize = 16f
-            isChecked = Prefs.autoSearch(this@SettingsActivity)
-            setOnCheckedChangeListener { _, on -> Prefs.setAutoSearch(this@SettingsActivity, on) }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
 
         setContentView(ScrollView(this).apply { addView(col) })
     }
