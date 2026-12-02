@@ -1,0 +1,75 @@
+package com.dpallesen.circle.text
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TextSelectionTest {
+    private fun n(t: String, l: Int, top: Int, r: Int, b: Int) = TextNode(t, Box(l, top, r, b))
+
+    @Test fun selectsNodesWhoseCentreIsInside() {
+        val nodes = listOf(n("inside", 100, 100, 200, 140), n("outside", 400, 400, 500, 440))
+        assertEquals(listOf("inside"), TextSelection.nodesIn(nodes, Box(80, 80, 260, 200)).map { it.text })
+    }
+
+    @Test fun selectsLargeParagraphWhenCirclingItsMiddle() {
+        val para = n("long paragraph", 0, 0, 1000, 1000)
+        assertEquals(1, TextSelection.nodesIn(listOf(para), Box(400, 400, 500, 450)).size)
+    }
+
+    @Test fun ignoresNodesBarelyTouched() {
+        val nodes = listOf(n("edge", 0, 0, 200, 100))
+        assertTrue(TextSelection.nodesIn(nodes, Box(190, 90, 600, 600)).isEmpty())
+    }
+
+    @Test fun ignoresBlankAndEmptyBoxes() {
+        val nodes = listOf(n("  ", 0, 0, 100, 100), n("x", 10, 10, 10, 10))
+        assertTrue(TextSelection.nodesIn(nodes, Box(0, 0, 500, 500)).isEmpty())
+    }
+
+    @Test fun joinsInReadingOrder() {
+        val nodes = listOf(
+            n("world", 220, 100, 320, 140),
+            n("second", 100, 200, 200, 240),
+            n("hello", 100, 104, 200, 144),
+        )
+        assertEquals("hello world\nsecond", TextSelection.join(nodes))
+    }
+
+    @Test fun dropsDuplicateNestedText() {
+        val nodes = listOf(
+            n("Buy now", 100, 100, 300, 160),
+            n("Buy now", 110, 110, 290, 150),
+            n("Buy", 110, 110, 160, 150),
+        )
+        assertEquals("Buy now", TextSelection.join(nodes))
+    }
+
+    @Test fun keepsSameTextInDifferentPlaces() {
+        val nodes = listOf(n("Reply", 0, 0, 100, 40), n("Reply", 0, 500, 100, 540))
+        assertEquals("Reply\nReply", TextSelection.join(nodes))
+    }
+
+    @Test fun emptyJoin() = assertEquals("", TextSelection.join(emptyList()))
+
+    @Test fun tapPicksSmallestNode() {
+        val nodes = listOf(n("card", 0, 0, 1000, 500), n("title", 50, 50, 300, 100))
+        assertEquals("title", TextSelection.nodeAt(nodes, 60, 60)?.text)
+        assertNull(TextSelection.nodeAt(nodes, 2000, 2000))
+    }
+
+    @Test fun strokeBounds() {
+        assertEquals(Box(10, 20, 51, 81), Box.around(listOf(10f, 50f, 30f), listOf(20f, 40f, 80f)))
+        assertNull(Box.around(emptyList(), emptyList()))
+    }
+
+    @Test fun clampAndPad() {
+        assertEquals(Box(0, 0, 100, 60), Box(5, 5, 95, 55).padded(10).clampTo(100, 60))
+    }
+
+    @Test fun queryCollapsesWhitespaceAndLimitsLength() {
+        assertEquals("a b c", TextSelection.toQuery("  a\n b\t\tc  "))
+        assertEquals(10, TextSelection.toQuery("x".repeat(50), maxLen = 10).length)
+    }
+}
