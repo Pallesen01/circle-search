@@ -3,7 +3,7 @@ package com.dpallesen.circle
 import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
 import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
@@ -62,13 +62,16 @@ class SettingsActivity : Activity() {
         super.onResume()
         val held = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
         status.text = if (held) "✓ Circle is your assistant app." else "Circle is not your assistant app yet."
-        status.setTextColor(if (held) 0xFF81C995.toInt() else 0xFFF28B82.toInt())
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        status.setTextColor(
+            if (held) (if (night) 0xFF81C995 else 0xFF1E8E3E).toInt()
+            else (if (night) 0xFFF28B82 else 0xFFD93025).toInt()
+        )
     }
 
     private fun text(s: String, size: Float, top: Int = 0) = TextView(this).apply {
         text = s
         textSize = size
-        setTextColor(Color.WHITE)
         layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) }
     }
 

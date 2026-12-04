@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,7 +17,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.Toast
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import android.window.BackEvent
 import com.dpallesen.circle.Prefs
 import com.dpallesen.circle.search.Engine
 import com.dpallesen.circle.search.ResultsView
@@ -47,6 +51,11 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private val searchRunnable = Runnable { search(currentQuery) }
     private var currentQuery = ""
 
+    // Whole-screen OCR started as soon as the screenshot arrives, so selections are instant.
+    private var allWords: List<TextNode>? = null
+    private var fullOcrRunning = false
+    private var pendingSelection: (() -> Unit)? = null // a selection made before it finished
+
     override fun onCreate() {
         super.onCreate()
         window.window?.let { w ->
@@ -59,6 +68,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             w.navigationBarColor = Color.TRANSPARENT
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        // Back collapses the sheet a step at a time before closing.
+        window.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
         // Start the slow parts early so the first circle feels quick.
         ResultsView.runtime(context)
         worker.execute { runCatching { Ocr.warmUp(context) }.onFailure { Log.e(TAG, "OCR warm-up failed", it) } }
@@ -66,7 +77,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onCreateContentView(): View {
         view = CircleView(context, this)
-        results = ResultsView(context) { url -> openUrl(url) }
+        results = ResultsView(context, { url -> openUrl(url) }, { p -> view.setPageProgress(p) })
         view.resultsHolder.addView(results, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         return view
     }
@@ -76,9 +87,11 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         generation++
         shot = null
         nodes = emptyList()
+        resetOcr()
         clearSelection()
         engine = Prefs.engine(context)
         view.reset()
+        results.coverColor = view.surfaceColor
         view.setEngine(engine)
         if (showFlags and SHOW_WITH_SCREENSHOT == 0) {
             view.showMessage("Turn on \"Use screenshot\" for the assistant app in Settings to circle the screen.")
@@ -103,6 +116,38 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         }
         shot = b
         view.setScreenshot(b)
+        startScreenOcr(b)
+    }
+
+    /** OCRs the whole screen in the background; only runs while the overlay is open. */
+    private fun startScreenOcr(b: Bitmap) {
+        val g = generation
+        fullOcrRunning = true
+        worker.execute {
+            val start = System.nanoTime()
+            val words = runCatching {
+                Ocr.screenWords(context, b, 1f / bitmapPerScreenPx(b)) { g != generation }
+            }.onFailure { Log.e(TAG, "Screen OCR failed", it) }.getOrNull()
+            if (words != null) Log.i(TAG, "Screen OCR: ${words.size} words in ${(System.nanoTime() - start) / 1_000_000} ms")
+            main.post {
+                if (g != generation) return@post
+                fullOcrRunning = false
+                allWords = words
+                pendingSelection?.let { pendingSelection = null; it() }
+            }
+        }
+    }
+
+    private fun resetOcr() {
+        allWords = null
+        fullOcrRunning = false
+        pendingSelection = null
+    }
+
+    /** Bitmap pixels per screen pixel (the screenshot can be smaller than the screen). */
+    private fun bitmapPerScreenPx(b: Bitmap): Float {
+        val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        return b.width.toFloat() / maxOf(screenW, b.width)
     }
 
     override fun onHide() {
@@ -112,6 +157,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         results.close()
         shot = null
         nodes = emptyList()
+        resetOcr()
         clearSelection()
     }
 
@@ -148,6 +194,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         // Tapping a word in the current area toggles it.
         TextSelection.wordNear(candidates, x, y)?.let { w ->
             if (!selected.remove(w)) selected.add(w)
+            view.tick()
             update()
             return
         }
@@ -164,15 +211,24 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         }
     }
 
-    /** Runs OCR on [area] in the background and calls [done] on the main thread. */
+    /**
+     * Finds the words in [area] and calls [done] on the main thread: straight from the
+     * whole-screen OCR when it's ready, after it if it's still running, otherwise by OCRing
+     * just this area.
+     */
     private fun findWords(area: Box, done: (List<TextNode>) -> Unit) {
         val b = shot ?: return
-        view.showProgress(true)
+        allWords?.let { done(TextSelection.wordsIn(it, area)); return }
+        if (fullOcrRunning) {
+            view.showProgress(true, area)
+            pendingSelection = { view.showProgress(false); findWords(area, done) }
+            return
+        }
+        view.showProgress(true, area)
         val g = generation
         worker.execute {
             val words = runCatching {
-                val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
-                val f = b.width.toFloat() / maxOf(screenW, b.width)
+                val f = bitmapPerScreenPx(b)
                 val r = Box((area.left * f).toInt(), (area.top * f).toInt(), (area.right * f).toInt(), (area.bottom * f).toInt())
                     .clampTo(b.width, b.height)
                 if (r.width < 8 || r.height < 8) emptyList() else {
@@ -226,13 +282,13 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     override fun onCopy(text: String) {
         if (text.isBlank()) return
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Circle", text))
-        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+        view.toast("Copied", confirm = true)
     }
 
     override fun onOpenInBrowser(text: String) {
         val q = TextSelection.toQuery(text)
         if (q.isEmpty()) {
-            Toast.makeText(context, "Nothing to search", Toast.LENGTH_SHORT).show()
+            view.toast("Nothing to search")
             return
         }
         openUrl(engine.urlFor(q))
@@ -246,9 +302,20 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             hide()
         } catch (e: Exception) {
             Log.e(TAG, "Could not open", e)
-            Toast.makeText(context, "No app can open this", Toast.LENGTH_SHORT).show()
+            view.toast("No app can open this")
         }
     }
+
+    private fun onBack() {
+        if (!view.onBack()) hide()
+    }
+
+    private val backCallback: OnBackInvokedCallback =
+        if (Build.VERSION.SDK_INT >= 34) object : OnBackAnimationCallback {
+            override fun onBackProgressed(e: BackEvent) = view.onBackProgress(e.progress)
+            override fun onBackCancelled() = view.onBackCancelled()
+            override fun onBackInvoked() = onBack()
+        } else OnBackInvokedCallback { onBack() }
 
     /** Secure windows come back black (or a single colour). Samples a grid of pixels. */
     private fun looksBlank(b: Bitmap): Boolean {

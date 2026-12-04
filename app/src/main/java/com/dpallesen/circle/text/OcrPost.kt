@@ -7,6 +7,31 @@ object OcrPost {
     data class Region(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
     /**
+     * A horizontal strip of the screen for full-screen OCR: [top] until [bottom] is read, and
+     * words whose centre falls in [ownTop] until [ownBottom] are kept, so the overlap between
+     * strips doesn't produce duplicates.
+     */
+    data class Tile(val top: Int, val bottom: Int, val ownTop: Int, val ownBottom: Int)
+
+    /**
+     * Splits a [width] x [height] image into full-width strips about as tall as it is wide,
+     * overlapping by [overlap] pixels (more than a text line), so detection isn't scaled
+     * down as far as it would be for the whole screen at once.
+     */
+    fun tiles(width: Int, height: Int, overlap: Int = 160): List<Tile> {
+        val size = maxOf(width, overlap * 3)
+        if (height <= size + size / 5) return listOf(Tile(0, height, 0, height))
+        val step = size - overlap
+        val tops = mutableListOf(0)
+        while (tops.last() + size < height) tops += minOf(tops.last() + step, height - size)
+        return tops.mapIndexed { i, top ->
+            val ownTop = if (i == 0) 0 else (top + tops[i - 1] + size) / 2
+            val ownBottom = if (i == tops.lastIndex) height else (tops[i + 1] + top + size) / 2
+            Tile(top, minOf(top + size, height), ownTop, ownBottom)
+        }
+    }
+
+    /**
      * DB detection post-processing for horizontal screen text: threshold the probability map,
      * find connected regions, drop weak or tiny ones, and expand each box ("unclip").
      */

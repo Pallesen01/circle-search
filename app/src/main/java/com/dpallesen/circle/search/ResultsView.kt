@@ -16,12 +16,23 @@ import org.mozilla.geckoview.GeckoView
  * Only the search engine's own pages load here; any result link is handed to [openExternal]
  * so it opens in the user's browser.
  */
-class ResultsView(context: Context, private val openExternal: (String) -> Unit) : GeckoView(context) {
+class ResultsView(
+    context: Context,
+    private val openExternal: (String) -> Unit,
+    private val onProgress: (Int) -> Unit,
+) : GeckoView(context) {
 
     private var session: GeckoSession? = null
 
+    /** Shown instead of a white flash until the first results page paints. */
+    var coverColor = 0
+
     fun load(url: String) {
-        val s = session ?: newSession().also { session = it; setSession(it) }
+        val s = session ?: newSession().also {
+            session = it
+            coverUntilFirstPaint(coverColor)
+            setSession(it)
+        }
         s.loadUri(url)
     }
 
@@ -56,6 +67,11 @@ class ResultsView(context: Context, private val openExternal: (String) -> Unit) 
                     return null
                 }
             }
+            progressDelegate = object : GeckoSession.ProgressDelegate {
+                override fun onPageStart(session: GeckoSession, url: String) = onProgress(5)
+                override fun onProgressChange(session: GeckoSession, progress: Int) = onProgress(progress)
+                override fun onPageStop(session: GeckoSession, success: Boolean) = onProgress(100)
+            }
             open(runtime(context))
         }
     }
@@ -74,6 +90,7 @@ class ResultsView(context: Context, private val openExternal: (String) -> Unit) 
                         .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
                         .build()
                 )
+                .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM) // dark results in dark mode
                 .remoteDebuggingEnabled(false)
                 .consoleOutput(false)
                 .build()

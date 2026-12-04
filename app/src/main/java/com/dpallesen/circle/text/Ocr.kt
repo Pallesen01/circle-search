@@ -48,10 +48,15 @@ object Ocr {
      * bitmap pixels to screen pixels.
      */
     @Synchronized
-    fun words(context: Context, image: Bitmap, offsetX: Int, offsetY: Int, toScreen: Float = 1f): List<TextNode> {
+    fun words(
+        context: Context, image: Bitmap, offsetX: Int, offsetY: Int, toScreen: Float = 1f,
+        cancelled: () -> Boolean = { false },
+    ): List<TextNode> {
         warmUp(context)
         val out = mutableListOf<TextNode>()
+        if (cancelled()) return out
         for (line in detect(image)) {
+            if (cancelled()) break
             val l = line.left.toInt()
             val t = line.top.toInt()
             val w = (line.right - line.left).toInt()
@@ -75,6 +80,28 @@ object Ocr {
             }
         }
         return out
+    }
+
+    /**
+     * Finds every word on the whole [screen] in overlapping strips (see [OcrPost.tiles]).
+     * [toScreen] converts bitmap pixels to screen pixels. Returns null if [cancelled] turned true.
+     */
+    @Synchronized
+    fun screenWords(context: Context, screen: Bitmap, toScreen: Float, cancelled: () -> Boolean): List<TextNode>? {
+        val out = mutableListOf<TextNode>()
+        for (t in OcrPost.tiles(screen.width, screen.height)) {
+            if (cancelled()) return null
+            val strip = Bitmap.createBitmap(screen, 0, t.top, screen.width, t.bottom - t.top)
+            try {
+                val found = words(context, strip, 0, (t.top * toScreen).roundToInt(), toScreen, cancelled)
+                val ownTop = t.ownTop * toScreen
+                val ownBottom = t.ownBottom * toScreen
+                found.filterTo(out) { it.box.centerY >= ownTop && it.box.centerY < ownBottom }
+            } finally {
+                if (strip !== screen) strip.recycle()
+            }
+        }
+        return if (cancelled()) null else out
     }
 
     /** Returns text-line boxes in [image] pixels. */

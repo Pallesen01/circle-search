@@ -53,4 +53,24 @@ class OcrPostTest {
     @Test fun ctcEmpty() {
         assertTrue(OcrPost.decode(logits(0, 0, 4, 0), 4, labels.size, labels).isEmpty())
     }
+
+    @Test fun shortImageIsOneTile() {
+        assertEquals(listOf(OcrPost.Tile(0, 1200, 0, 1200)), OcrPost.tiles(1080, 1200))
+    }
+
+    @Test fun tilesCoverScreenAndOwnEachRowOnce() {
+        val tiles = OcrPost.tiles(1080, 2340)
+        assertTrue(tiles.size > 1)
+        assertEquals(0, tiles.first().top)
+        assertEquals(2340, tiles.last().bottom)
+        assertEquals(0, tiles.first().ownTop)
+        assertEquals(2340, tiles.last().ownBottom)
+        for ((a, b) in tiles.zipWithNext()) {
+            assertEquals(a.ownBottom, b.ownTop)        // ownership bands meet exactly
+            assertTrue(a.bottom - b.top >= 160)       // strips overlap by at least a text line
+            // A line up to 80 px tall centred on the boundary is whole in both strips.
+            assertTrue(a.ownBottom + 40 <= a.bottom && b.ownTop - 40 >= b.top)
+        }
+        for (t in tiles) assertTrue(t.bottom - t.top <= 1080)
+    }
 }

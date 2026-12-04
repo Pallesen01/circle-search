@@ -3,40 +3,59 @@ package com.dpallesen.circle.ui
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.SystemClock
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import com.dpallesen.circle.R
 import com.dpallesen.circle.search.Engine
 import com.dpallesen.circle.text.Box
 import com.dpallesen.circle.text.TextSelection
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Full-screen overlay: the frozen screenshot, word highlights drawn where the text is,
- * and a draggable bottom sheet with the query, actions and search results. The screenshot
- * slides up when needed so the selection stays visible above the sheet.
+ * and a bottom sheet with the query, actions and search results that can be dragged or
+ * flung between three sizes. The screenshot slides up when needed so the selection stays
+ * visible above the sheet. Colours follow the system (Material You) palette.
  * Everything the listener receives is in screen pixels.
  */
 @SuppressLint("ViewConstructor")
@@ -52,71 +71,96 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onClose()
     }
 
+    private var pal = Palette(context)
     private val shotView = ShotView(context)
     private val sheet = LinearLayout(context)
+    private val handle = View(context)
+    private val queryBox = FrameLayout(context)
     private val queryField = EditText(context)
-    private val engineButton = Button(context)
+    private val clearButton = ImageView(context)
+    private val engineChip = TextView(context)
+    private val copyChip = TextView(context)
+    private val openChip = TextView(context)
+    private val resultsArea = FrameLayout(context)
+    private val pageProgress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
     private val message = TextView(context)
     private val progress = ProgressBar(context)
     private val hint = TextView(context)
-    private var sheetFraction = DEFAULT_SHEET
-    private var shiftAnim: ValueAnimator? = null
+    private val snack = TextView(context)
 
     /** The session puts the results view in here. */
     val resultsHolder = FrameLayout(context)
 
+    /** Sheet background colour, for covering the results until they first paint. */
+    val surfaceColor get() = pal.surface
+
+    private var snapIndex = HALF       // size the sheet returns to while results are shown
+    private var visible = 0f           // visible sheet height in pixels
+    private var navInset = 0
+    private var imeInset = 0
+    private val spring = Spring()
+    private var shiftAnim: ValueAnimator? = null
+
     init {
-        setBackgroundColor(Color.BLACK)
         addView(shotView, LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         hint.text = "Circle or tap text"
-        hint.setTextColor(Color.WHITE)
         hint.textSize = 15f
-        hint.background = pill(0xCC202124.toInt())
-        hint.setPadding(dp(16), dp(8), dp(16), dp(8))
+        hint.setPadding(dp(18), dp(10), dp(18), dp(10))
+        hint.visibility = GONE
         addView(hint, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = dp(48) })
 
-        message.setTextColor(Color.WHITE)
         message.textSize = 17f
         message.gravity = Gravity.CENTER
-        message.background = pill(0xEE202124.toInt())
-        message.setPadding(dp(24), dp(16), dp(24), dp(16))
+        message.setPadding(dp(24), dp(18), dp(24), dp(18))
         message.visibility = GONE
         message.setOnClickListener { listener.onClose() }
         addView(message, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER).apply { leftMargin = dp(32); rightMargin = dp(32) })
 
         progress.visibility = GONE
-        addView(progress, LayoutParams(dp(56), dp(56), Gravity.CENTER))
+        addView(progress, LayoutParams(dp(48), dp(48), Gravity.CENTER))
 
         buildSheet()
+
+        snack.textSize = 14f
+        snack.setPadding(dp(18), dp(10), dp(18), dp(10))
+        snack.visibility = GONE
+        addView(snack, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+
+        applyPalette()
+
+        setOnApplyWindowInsetsListener { _, insets -> onInsets(insets); insets }
+        // Follow the keyboard frame by frame as it slides in and out.
+        setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
+                onInsets(insets)
+                return insets
+            }
+        })
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildSheet() {
         sheet.orientation = LinearLayout.VERTICAL
         sheet.setPadding(dp(12), 0, dp(12), 0)
-        sheet.background = GradientDrawable().apply {
-            setColor(0xFF1F1F23.toInt())
-            cornerRadii = floatArrayOf(dp(24f), dp(24f), dp(24f), dp(24f), 0f, 0f, 0f, 0f)
-        }
         sheet.visibility = GONE
         sheet.isClickable = true // touches on the sheet must not start a new selection
+        sheet.elevation = dp(6f)
 
-        // Drag strip: drag up or down to resize the sheet.
+        // Drag strip: drag or fling to resize the sheet.
         val strip = FrameLayout(context)
-        strip.addView(View(context).apply { background = pill(0xFF8E9196.toInt()) }, LayoutParams(dp(40), dp(5), Gravity.CENTER))
+        strip.addView(handle, LayoutParams(dp(36), dp(4), Gravity.CENTER))
         strip.setOnTouchListener { _, e -> dragSheet(e) }
         sheet.addView(strip, LinearLayout.LayoutParams(MATCH_PARENT, dp(28)))
 
-        queryField.setTextColor(Color.WHITE)
-        queryField.setHintTextColor(0xFF9AA0A6.toInt())
         queryField.hint = "Search"
         queryField.textSize = 16f
         queryField.setSingleLine(true)
         queryField.inputType = InputType.TYPE_CLASS_TEXT
         queryField.imeOptions = EditorInfo.IME_ACTION_SEARCH
-        queryField.background = pill(0xFF2D2E33.toInt())
-        queryField.setPadding(dp(16), dp(10), dp(16), dp(10))
+        queryField.background = null
+        queryField.compoundDrawablePadding = dp(12)
+        queryField.setPaddingRelative(dp(16), 0, dp(44), 0)
         queryField.setOnEditorActionListener { v, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) {
@@ -125,87 +169,284 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
                 true
             } else false
         }
-        sheet.addView(queryField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        queryField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                clearButton.visibility = if (s.isNullOrEmpty()) GONE else VISIBLE
+            }
+        })
+        queryBox.addView(queryField, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        clearButton.setImageResource(R.drawable.ic_close)
+        clearButton.contentDescription = "Clear"
+        clearButton.setPadding(dp(12), dp(12), dp(12), dp(12))
+        clearButton.visibility = GONE
+        clearButton.setOnClickListener {
+            queryField.setText("")
+            queryField.requestFocus()
+            context.getSystemService(InputMethodManager::class.java).showSoftInput(queryField, 0)
+        }
+        queryBox.addView(clearButton, LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL))
+        sheet.addView(queryBox, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
 
         val row = LinearLayout(context)
         row.orientation = LinearLayout.HORIZONTAL
-        row.setPadding(0, dp(8), 0, dp(8))
+        row.gravity = Gravity.CENTER_VERTICAL
         // The row also works as a drag handle.
         row.setOnTouchListener { _, e -> dragSheet(e) }
-        styleChip(engineButton)
-        engineButton.setOnClickListener { listener.onEngineToggle() }
-        row.addView(engineButton, chip(first = true))
-        row.addView(Button(context).also { styleChip(it); it.text = "Copy"; it.setOnClickListener { listener.onCopy(queryField.text.toString()) } }, chip())
-        row.addView(Button(context).also { styleChip(it); it.text = "Open in browser"; it.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) } }, chip())
-        sheet.addView(row)
+        engineChip.setOnClickListener { listener.onEngineToggle() }
+        copyChip.text = "Copy"
+        copyChip.setOnClickListener { listener.onCopy(queryField.text.toString()) }
+        openChip.text = "Open"
+        openChip.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) }
+        row.addView(engineChip, chip(first = true))
+        row.addView(copyChip, chip())
+        row.addView(openChip, chip())
+        sheet.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(ROW_DP)))
 
-        resultsHolder.setBackgroundColor(Color.WHITE)
-        sheet.addView(resultsHolder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        resultsArea.addView(resultsHolder, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        pageProgress.max = 100
+        pageProgress.visibility = GONE
+        resultsArea.addView(pageProgress, LayoutParams(MATCH_PARENT, dp(3), Gravity.TOP))
+        sheet.addView(resultsArea, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        addView(sheet, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        addView(sheet, LayoutParams(MATCH_PARENT, sheetH(), Gravity.BOTTOM))
     }
 
-    // --- sheet dragging ---
-
-    private var dragStartY = 0f
-    private var dragStartHeight = 0
-    private var dragging = false
-
-    private fun dragSheet(e: MotionEvent): Boolean {
-        if (resultsHolder.visibility != VISIBLE) return false
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                dragStartY = e.rawY
-                dragStartHeight = sheet.height
-                dragging = false
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dy = e.rawY - dragStartY
-                if (!dragging && abs(dy) > dp(6)) dragging = true
-                if (dragging) {
-                    val h = (dragStartHeight - dy).toInt().coerceIn(minSheet(), (heightPx() * MAX_SHEET).toInt())
-                    sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply { height = h }
-                    sheetFraction = h.toFloat() / heightPx()
-                    keepSelectionVisible(animate = false, sheetTop = heightPx() - h)
-                }
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!dragging) return false // let taps reach the chips
-                dragging = false
-                return true
-            }
+    /** Re-reads the system colours (wallpaper and light/dark mode may have changed). */
+    private fun applyPalette() {
+        pal = Palette(context)
+        sheet.background = GradientDrawable().apply {
+            setColor(pal.surface)
+            val r = dp(28f)
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
-        return false
+        handle.background = pill(pal.outline)
+        queryBox.background = pill(pal.surfaceHigh, dp(24f))
+        queryField.setTextColor(pal.onSurface)
+        queryField.setHintTextColor(pal.onSurfaceVariant)
+        queryField.setCompoundDrawablesRelative(icon(R.drawable.ic_search, pal.onSurfaceVariant, 20), null, null, null)
+        clearButton.imageTintList = ColorStateList.valueOf(pal.onSurfaceVariant)
+        clearButton.background = RippleDrawable(ColorStateList.valueOf(withAlpha(pal.onSurface, 0x33)), null, null)
+        styleChip(engineChip, R.drawable.ic_swap, pal.accentContainer, pal.onAccentContainer)
+        styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
+        styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
+        resultsArea.setBackgroundColor(pal.surface)
+        pageProgress.progressTintList = ColorStateList.valueOf(pal.accent)
+        pageProgress.progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        progress.indeterminateTintList = ColorStateList.valueOf(pal.highlight)
+        hint.setTextColor(pal.onInverseSurface)
+        hint.background = pill(withAlpha(pal.inverseSurface, 0xE6))
+        message.setTextColor(pal.onSurface)
+        message.background = pill(pal.surface, dp(24f))
+        snack.setTextColor(pal.onInverseSurface)
+        snack.background = pill(pal.inverseSurface)
+        shotView.applyPalette()
     }
+
+    // --- insets ---
+
+    private fun onInsets(insets: WindowInsets) {
+        val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+        if (nav == navInset && ime == imeInset) return
+        navInset = nav
+        imeInset = ime
+        hint.translationY = -navInset.toFloat()
+        if (sheet.visibility == VISIBLE && !dragging) {
+            spring.cancel()
+            setVisible(stateHeight())
+            settle()
+        } else placeSnack()
+    }
+
+    // --- sheet sizes and motion ---
+
+    /** The sheet is laid out at its largest size and slid down; only [visible] pixels show. */
+    private fun sheetH() = (heightPx() * MAX_SHEET).toInt()
 
     /** Smallest sheet: drag strip, query and chips, with the results hidden below. */
-    private fun minSheet() = dp(28 + 48 + 56)
+    private fun minSheet() = dp(28 + 48 + ROW_DP)
+
+    /** Visible heights to settle at: peek, half and full (shorter while the keyboard is up). */
+    private fun snapHeights(): FloatArray {
+        val room = (heightPx() - imeInset - dp(56)).toFloat()
+        val peek = (minSheet() + if (imeInset > 0) 0 else navInset).toFloat().coerceAtMost(room)
+        val full = minOf(sheetH().toFloat(), room).coerceAtLeast(peek)
+        val half = (heightPx() * DEFAULT_SHEET).coerceIn(peek, full)
+        return floatArrayOf(peek, half, full)
+    }
+
+    /** The height the sheet should be at right now. */
+    private fun stateHeight(): Float = snapHeights()[if (resultsArea.visibility == VISIBLE) snapIndex else PEEK]
+
+    private fun sheetTop() = heightPx() - imeInset - visible.toInt()
+
+    private fun setVisible(v: Float) {
+        visible = v
+        sheet.translationY = sheetH() - v - imeInset
+        keepSelectionVisible(animate = false, sheetTop = sheetTop())
+        placeSnack()
+    }
+
+    /** Once the sheet stops: fit the results into the part that's on screen. */
+    private fun settle() {
+        val hidden = (sheetH() - visible).toInt().coerceAtLeast(0)
+        resultsArea.setPadding(0, 0, 0, hidden + if (imeInset > 0) 0 else navInset)
+    }
+
+    private fun animateTo(target: Float, velocity: Float = 0f) {
+        if (!spring.running && abs(visible - target) < 1f) {
+            setVisible(target)
+            settle()
+            return
+        }
+        spring.animateTo(target, velocity)
+    }
+
+    private var dragStartY = 0f
+    private var dragStartVisible = 0f
+    private var dragging = false
+    private var tracker: VelocityTracker? = null
+
+    private fun dragSheet(e: MotionEvent): Boolean {
+        if (resultsArea.visibility != VISIBLE) return false
+        // Track in screen coordinates: the touched view moves with the sheet.
+        val raw = MotionEvent.obtain(e).apply { setLocation(e.rawX, e.rawY) }
+        try {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    spring.cancel()
+                    dragStartY = e.rawY
+                    dragStartVisible = visible
+                    dragging = false
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().also { it.addMovement(raw) }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(raw)
+                    val dy = e.rawY - dragStartY
+                    if (!dragging && abs(dy) > dp(6)) dragging = true
+                    if (dragging) {
+                        val snaps = snapHeights()
+                        setVisible((dragStartVisible - dy).coerceIn(snaps[PEEK] * 0.5f, snaps[FULL]))
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val t = tracker
+                    tracker = null
+                    var v = 0f
+                    if (t != null) {
+                        t.addMovement(raw)
+                        t.computeCurrentVelocity(1000)
+                        v = -t.yVelocity
+                        t.recycle()
+                    }
+                    if (!dragging) v = 0f
+                    dragging = false
+                    release(v)
+                    return true
+                }
+            }
+            return false
+        } finally {
+            raw.recycle()
+        }
+    }
+
+    private fun release(velocity: Float) {
+        val snaps = snapHeights()
+        val i = SheetSnap.target(visible, velocity, snaps, dp(500f))
+        if (i < 0) {
+            listener.onClose()
+            return
+        }
+        if (i != snapIndex) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        snapIndex = i
+        animateTo(snaps[i], velocity)
+    }
+
+    /** A damped spring on the sheet's visible height; settles quickly with a slight overshoot. */
+    private inner class Spring {
+        var running = false
+            private set
+        private var target = 0f
+        private var velocity = 0f
+        private var last = 0L
+        private val tick = Runnable { step() }
+
+        fun animateTo(t: Float, v0: Float) {
+            target = t
+            velocity = v0
+            if (!running) {
+                running = true
+                last = 0L
+                postOnAnimation(tick)
+            }
+        }
+
+        fun cancel() {
+            running = false
+            removeCallbacks(tick)
+        }
+
+        private fun step() {
+            if (!running) return
+            val now = System.nanoTime()
+            val dt = if (last == 0L) 1f / 120f else ((now - last) / 1e9f).coerceIn(0.001f, 1f / 30f)
+            last = now
+            var x = visible
+            val h = dt / 4
+            repeat(4) {
+                val a = -STIFFNESS * (x - target) - DAMPING * velocity
+                velocity += a * h
+                x += velocity * h
+            }
+            if (abs(x - target) < 0.5f && abs(velocity) < dp(20f)) {
+                running = false
+                setVisible(target)
+                settle()
+            } else {
+                setVisible(x)
+                postOnAnimation(tick)
+            }
+        }
+    }
 
     // --- public API ---
 
     fun setEngine(e: Engine) {
-        engineButton.text = e.label
+        engineChip.text = e.label
     }
 
     fun reset() {
+        spring.cancel()
+        shiftAnim?.cancel()
+        applyPalette()
         shotView.setShot(null)
         shotView.clear()
         shotView.setShift(0f)
         sheet.visibility = GONE
+        visible = 0f
+        snapIndex = HALF
         message.visibility = GONE
         progress.visibility = GONE
         hint.visibility = GONE
+        snack.visibility = GONE
+        pageProgress.visibility = GONE
         queryField.setText("")
-        sheetFraction = DEFAULT_SHEET
     }
 
     fun setScreenshot(b: Bitmap) {
         message.visibility = GONE
         progress.visibility = GONE
         shotView.setShot(b)
+        hint.alpha = 0f
         hint.visibility = VISIBLE
+        hint.animate().alpha(1f).setStartDelay(250).setDuration(200).start()
     }
 
     fun showMessage(text: String) {
@@ -216,8 +457,25 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         message.visibility = VISIBLE
     }
 
-    fun showProgress(on: Boolean) {
-        progress.visibility = if (on) VISIBLE else GONE
+    /**
+     * Shows that text is being found: a pulsing outline around [area] (screen pixels) or,
+     * without an area, a spinner.
+     */
+    fun showProgress(on: Boolean, area: Box? = null) {
+        if (!on) {
+            progress.visibility = GONE
+            shotView.setPending(null)
+        } else if (area != null) {
+            shotView.setPending(area)
+        } else {
+            progress.visibility = VISIBLE
+        }
+    }
+
+    /** Page load progress of the results, 0-100; hidden when done. */
+    fun setPageProgress(p: Int) {
+        pageProgress.visibility = if (p in 0..99) VISIBLE else GONE
+        pageProgress.setProgress(p, true)
     }
 
     /** Highlights [selected] words; [frame] outlines the circled area when no words were found. */
@@ -231,12 +489,63 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             queryField.setText(query)
             queryField.setSelection(queryField.text.length)
         }
-        resultsHolder.visibility = if (withResults) VISIBLE else GONE
-        val h = if (withResults) (heightPx() * sheetFraction).toInt().coerceAtLeast(minSheet()) else WRAP_CONTENT
-        sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply { height = h }
-        sheet.visibility = VISIBLE
-        val top = if (h > 0) heightPx() - h else heightPx() - dp(140)
-        keepSelectionVisible(animate = true, sheetTop = top)
+        resultsArea.visibility = if (withResults) VISIBLE else GONE
+        if (sheet.visibility != VISIBLE) {
+            sheet.visibility = VISIBLE
+            setVisible(0f) // slide in from below
+        }
+        if (dragging) return
+        val target = stateHeight()
+        if (!spring.running && abs(visible - target) < 1f) {
+            keepSelectionVisible(animate = true, sheetTop = sheetTop())
+            settle()
+        } else animateTo(target)
+    }
+
+    /** Back: collapses the sheet one size; false when the overlay should close instead. */
+    fun onBack(): Boolean {
+        if (sheet.visibility != VISIBLE || resultsArea.visibility != VISIBLE || snapIndex == PEEK) return false
+        snapIndex--
+        animateTo(snapHeights()[snapIndex])
+        return true
+    }
+
+    /** Predictive back: the sheet follows the gesture a little. */
+    fun onBackProgress(p: Float) {
+        if (sheet.visibility != VISIBLE || dragging) return
+        spring.cancel()
+        setVisible(stateHeight() - p * dp(48f))
+    }
+
+    fun onBackCancelled() {
+        if (sheet.visibility == VISIBLE) animateTo(stateHeight())
+    }
+
+    /** Light tick, e.g. when a word is added or removed. */
+    fun tick() = performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+
+    /** A short note that floats above the sheet, instead of a Toast. */
+    fun toast(text: String, confirm: Boolean = false) {
+        if (confirm) performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        snack.text = text
+        snack.visibility = VISIBLE
+        placeSnack()
+        snack.animate().cancel()
+        snack.alpha = 0f
+        snack.scaleX = 0.92f
+        snack.scaleY = 0.92f
+        snack.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(160).start()
+        removeCallbacks(hideSnack)
+        postDelayed(hideSnack, 1600)
+    }
+
+    private val hideSnack = Runnable {
+        snack.animate().alpha(0f).setDuration(200).withEndAction { snack.visibility = GONE }.start()
+    }
+
+    private fun placeSnack() {
+        val above = if (sheet.visibility == VISIBLE) visible + imeInset else (navInset + dp(96)).toFloat()
+        snack.translationY = -above - dp(12)
     }
 
     /** Slides the screenshot up so the selection sits just above the sheet (never below its start). */
@@ -259,6 +568,18 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        post {
+            sheet.layoutParams = (sheet.layoutParams as LayoutParams).apply { height = sheetH() }
+            if (sheet.visibility == VISIBLE) {
+                spring.cancel()
+                setVisible(stateHeight())
+                settle()
+            }
+        }
+    }
+
     private fun heightPx() = if (height > 0) height else resources.displayMetrics.heightPixels
 
     private fun hideKeyboard(v: View) {
@@ -266,63 +587,128 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         v.clearFocus()
     }
 
+    // --- styling helpers ---
+
     private fun chip(first: Boolean = false) = LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { if (!first) marginStart = dp(8) }
 
-    private fun styleChip(b: Button) {
-        b.isAllCaps = false
-        b.setTextColor(Color.WHITE)
-        b.textSize = 14f
-        b.background = pill(0xFF2D2E33.toInt())
-        b.minWidth = 0
-        b.minimumWidth = 0
-        b.minHeight = 0
-        b.minimumHeight = 0
-        b.setPadding(dp(14), 0, dp(14), 0)
-        b.stateListAnimator = null
+    private fun styleChip(c: TextView, iconRes: Int, bg: Int, fg: Int) {
+        c.isAllCaps = false
+        c.textSize = 14f
+        c.setTextColor(fg)
+        c.gravity = Gravity.CENTER_VERTICAL
+        c.setPaddingRelative(dp(12), 0, dp(16), 0)
+        c.compoundDrawablePadding = dp(8)
+        c.setCompoundDrawablesRelative(icon(iconRes, fg, 18), null, null, null)
+        c.background = RippleDrawable(ColorStateList.valueOf(withAlpha(fg, 0x33)), pill(bg), null)
+        c.isClickable = true
+        c.isFocusable = true
     }
 
-    private fun pill(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(20f) }
+    private fun icon(res: Int, tint: Int, sizeDp: Int): Drawable =
+        context.getDrawable(res)!!.mutate().apply { setTint(tint); setBounds(0, 0, dp(sizeDp), dp(sizeDp)) }
+
+    private fun pill(color: Int, radius: Float = dp(20f)) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 
+    /** Material You colours from the system palette, for light or dark mode. */
+    private class Palette(ctx: Context) {
+        val night = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        private val c = { day: Int, dark: Int -> ctx.getColor(if (night) dark else day) }
+        val surface = c(android.R.color.system_neutral1_10, android.R.color.system_neutral1_900)
+        val surfaceHigh = c(android.R.color.system_neutral2_100, android.R.color.system_neutral2_800)
+        val onSurface = c(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50)
+        val onSurfaceVariant = c(android.R.color.system_neutral2_700, android.R.color.system_neutral2_200)
+        val outline = c(android.R.color.system_neutral2_400, android.R.color.system_neutral2_500)
+        val accent = c(android.R.color.system_accent1_600, android.R.color.system_accent1_200)
+        val accentContainer = c(android.R.color.system_accent1_100, android.R.color.system_accent1_700)
+        val onAccentContainer = c(android.R.color.system_accent1_900, android.R.color.system_accent1_100)
+        val inverseSurface = c(android.R.color.system_neutral1_800, android.R.color.system_neutral1_100)
+        val onInverseSurface = c(android.R.color.system_neutral1_50, android.R.color.system_neutral1_800)
+
+        // Drawn over the dimmed screenshot, so always light tones.
+        val highlight = ctx.getColor(android.R.color.system_accent1_200)
+        val stroke = intArrayOf(
+            ctx.getColor(android.R.color.system_accent1_100),
+            ctx.getColor(android.R.color.system_accent3_200),
+            ctx.getColor(android.R.color.system_accent2_100),
+        )
+    }
+
     /**
      * Draws the screenshot (shifted up by [shift] pixels when needed), the finger stroke and
-     * the word highlights; turns touches into selections in screen pixels.
+     * the word highlights; turns touches into selections in screen pixels. Animations are
+     * driven by the time since each event, redrawn every frame while any is running.
      */
     private inner class ShotView(context: Context) : View(context) {
         private var shot: Bitmap? = null
         private val path = Path() // in view coordinates, as drawn by the finger
+        private val pathBounds = RectF()
         private val xs = mutableListOf<Float>()
         private val ys = mutableListOf<Float>()
-        private var words: List<RectF> = emptyList() // in unshifted view coordinates
-        private var frame: RectF? = null
         private val loc = IntArray(2)
         var shift = 0f
             private set
 
-        private val dim = Paint().apply { color = 0x55000000 }
+        /** A highlighted word (unshifted view coordinates) fading in, or out once [died] is set. */
+        private inner class Hl(val rect: RectF, val born: Long, var died: Long = 0L)
+        private val hls = mutableListOf<Hl>()
+        private var frame: RectF? = null
+        private var pending: RectF? = null
+        private var openedAt = 0L
+        private var strokeDone = false     // finger lifted; waiting for the highlights
+        private var strokeEndedAt = 0L     // stroke shrinking away since then
+        private var strokeTarget: RectF? = null
+
+        private val dim = Paint().apply { color = Color.BLACK }
         private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = dp(10f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
-            color = 0xAAFFFFFF.toInt(); maskFilter = BlurMaskFilter(dp(6f), BlurMaskFilter.Blur.NORMAL)
+            style = Paint.Style.STROKE; strokeWidth = dp(12f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            maskFilter = BlurMaskFilter(dp(8f), BlurMaskFilter.Blur.NORMAL)
         }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = dp(4f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; color = Color.WHITE
+            style = Paint.Style.STROKE; strokeWidth = dp(5f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
-        private val wordFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x664C8DF6 }
-        private val wordEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.5f); color = 0xFF8AB4F8.toInt() }
+        private val wordFill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val wordEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.5f) }
         private val frameEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(3f); color = Color.WHITE }
+        private val pendingEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(2.5f) }
+        private val sweep = Paint()
+        private val sweepMatrix = Matrix()
+        private var sweepShader: LinearGradient? = null
 
-        fun setShot(b: Bitmap?) { shot = b; invalidate() }
+        fun applyPalette() {
+            wordFill.color = withAlpha(pal.highlight, WORD_FILL_ALPHA)
+            wordEdge.color = pal.highlight
+            pendingEdge.color = pal.highlight
+            sweepShader = null
+        }
+
+        fun setShot(b: Bitmap?) {
+            shot = b
+            if (b != null) openedAt = SystemClock.uptimeMillis()
+            invalidate()
+        }
 
         fun setShift(s: Float) { shift = s; invalidate() }
 
         fun clear() {
-            path.reset(); xs.clear(); ys.clear(); words = emptyList(); frame = null; invalidate()
+            path.reset(); xs.clear(); ys.clear(); hls.clear(); frame = null; pending = null
+            strokeDone = false; strokeEndedAt = 0L; strokeTarget = null
+            invalidate()
+        }
+
+        private fun toView(b: Box) = RectF((b.left - loc[0]).toFloat(), (b.top - loc[1]).toFloat(), (b.right - loc[0]).toFloat(), (b.bottom - loc[1]).toFloat())
+
+        fun setPending(b: Box?) {
+            getLocationOnScreen(loc)
+            pending = b?.let { toView(it) }
+            invalidate()
         }
 
         /** Bounds of the highlighted words (or frame), in unshifted view coordinates. */
         fun selectionBounds(): RectF? {
-            val rects = if (words.isNotEmpty()) words else listOfNotNull(frame)
+            val live = hls.filter { it.died == 0L }.map { it.rect }
+            val rects = live.ifEmpty { listOfNotNull(frame) }
             if (rects.isEmpty()) return null
             return RectF(rects.minOf { it.left }, rects.minOf { it.top }, rects.maxOf { it.right }, rects.maxOf { it.bottom })
         }
@@ -330,14 +716,24 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun highlight(selected: List<Box>, f: Box?) {
             getLocationOnScreen(loc)
             val pad = dp(3f)
-            words = selected.map { RectF(it.left - loc[0] - pad, it.top - loc[1] - pad, it.right - loc[0] + pad, it.bottom - loc[1] + pad) }
-            frame = f?.let { RectF((it.left - loc[0]).toFloat(), (it.top - loc[1]).toFloat(), (it.right - loc[0]).toFloat(), (it.bottom - loc[1]).toFloat()) }
-            path.reset()
+            val now = SystemClock.uptimeMillis()
+            val rects = selected.map { toView(it).apply { inset(-pad, -pad) } }
+            for (h in hls) if (h.died == 0L && rects.none { it == h.rect }) h.died = now
+            for (r in rects) if (hls.none { it.died == 0L && it.rect == r }) hls += Hl(r, now)
+            frame = f?.let { toView(it) }
+            pending = null
+            if (strokeDone) {
+                strokeDone = false
+                strokeEndedAt = now
+                strokeTarget = selectionBounds()
+            }
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
             val b = shot ?: return
+            val now = SystemClock.uptimeMillis()
+            var animating = false
             getLocationOnScreen(loc)
             val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
             val s = maxOf(screenW, width).toFloat() / b.width
@@ -348,16 +744,93 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             canvas.scale(s, s)
             canvas.drawBitmap(b, 0f, 0f, null)
             canvas.restore()
+
+            // Dim fades in as the overlay opens.
+            val open = ((now - openedAt) / DIM_MS.toFloat()).coerceIn(0f, 1f)
+            if (open < 1f) animating = true
+            dim.alpha = (DIM_ALPHA * open).toInt()
             canvas.drawRect(0f, -shift, width.toFloat(), height.toFloat() - shift, dim)
+
+            // Word highlights grow and fade in; removed ones fade out.
             val r = dp(6f)
-            for (w in words) {
-                canvas.drawRoundRect(w, r, r, wordFill)
-                canvas.drawRoundRect(w, r, r, wordEdge)
+            val iter = hls.iterator()
+            while (iter.hasNext()) {
+                val h = iter.next()
+                val tin = ease(((now - h.born) / WORD_IN_MS.toFloat()).coerceIn(0f, 1f))
+                val tout = if (h.died == 0L) 0f else ((now - h.died) / WORD_OUT_MS.toFloat()).coerceIn(0f, 1f)
+                if (h.died != 0L && tout >= 1f) { iter.remove(); continue }
+                if (tin < 1f || h.died != 0L) animating = true
+                val a = tin * (1f - tout)
+                val sc = 0.85f + 0.15f * tin
+                canvas.save()
+                canvas.scale(sc, sc, h.rect.centerX(), h.rect.centerY())
+                wordFill.alpha = (WORD_FILL_ALPHA * a).toInt()
+                wordEdge.alpha = (255 * a).toInt()
+                canvas.drawRoundRect(h.rect, r, r, wordFill)
+                canvas.drawRoundRect(h.rect, r, r, wordEdge)
+                canvas.restore()
             }
             frame?.let { canvas.drawRoundRect(it, dp(12f), dp(12f), frameEdge) }
+
+            // Pulsing outline while the words in it are being found.
+            pending?.let {
+                val phase = (now % PULSE_MS) / PULSE_MS.toFloat()
+                pendingEdge.alpha = (255 * (0.35f + 0.65f * (0.5f + 0.5f * sin(2 * PI * phase).toFloat()))).toInt()
+                canvas.drawRoundRect(it, dp(12f), dp(12f), pendingEdge)
+                animating = true
+            }
             canvas.restore()
-            canvas.drawPath(path, glow)
-            canvas.drawPath(path, stroke)
+
+            // A soft band of light sweeps across once when the overlay opens.
+            val st = (now - openedAt) / SWEEP_MS.toFloat()
+            if (st < 1f) {
+                animating = true
+                val band = (width + height) * 0.35f
+                val shader = sweepShader ?: LinearGradient(
+                    0f, 0f, band, 0f,
+                    intArrayOf(Color.TRANSPARENT, withAlpha(pal.highlight, 0x30), withAlpha(Color.WHITE, 0x38), withAlpha(pal.highlight, 0x30), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.35f, 0.5f, 0.65f, 1f), Shader.TileMode.CLAMP,
+                ).also { sweepShader = it }
+                val travel = width + height + band
+                sweepMatrix.setRotate(-20f)
+                sweepMatrix.postTranslate(-band - height * 0.4f + ease(st) * travel, 0f)
+                shader.setLocalMatrix(sweepMatrix)
+                sweep.shader = shader
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), sweep)
+            }
+
+            // The finger stroke; after the selection is made it shrinks onto it and fades.
+            if (!path.isEmpty) {
+                var alpha = 1f
+                canvas.save()
+                path.computeBounds(pathBounds, true)
+                if (strokeEndedAt != 0L) {
+                    val t = ((now - strokeEndedAt) / STROKE_OUT_MS.toFloat()).coerceIn(0f, 1f)
+                    if (t >= 1f) {
+                        path.reset()
+                        strokeEndedAt = 0L
+                    } else {
+                        animating = true
+                        val e = ease(t)
+                        strokeTarget?.let { tg -> canvas.translate((tg.centerX() - pathBounds.centerX()) * e, (tg.centerY() + shift - pathBounds.centerY()) * e) }
+                        canvas.scale(1f - 0.25f * e, 1f - 0.25f * e, pathBounds.centerX(), pathBounds.centerY())
+                        alpha = 1f - e
+                    }
+                }
+                if (!path.isEmpty) {
+                    stroke.shader = LinearGradient(
+                        pathBounds.left, pathBounds.top, pathBounds.right.coerceAtLeast(pathBounds.left + 1f), pathBounds.bottom,
+                        pal.stroke, null, Shader.TileMode.CLAMP,
+                    )
+                    glow.color = withAlpha(pal.stroke[0], (0xAA * alpha).toInt())
+                    stroke.alpha = (255 * alpha).toInt()
+                    canvas.drawPath(path, glow)
+                    canvas.drawPath(path, stroke)
+                }
+                canvas.restore()
+            }
+
+            if (animating) postInvalidateOnAnimation()
         }
 
         @SuppressLint("ClickableViewAccessibility")
@@ -366,6 +839,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     path.reset(); xs.clear(); ys.clear()
+                    strokeDone = false; strokeEndedAt = 0L
+                    hint.animate().cancel()
                     hint.visibility = GONE
                     path.moveTo(e.x, e.y); xs.add(e.x); ys.add(e.y)
                 }
@@ -383,7 +858,11 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
                         path.reset()
                         listener.onSelect(null, e.x.toInt() + loc[0], e.y.toInt() + dy)
                     } else {
-                        words = emptyList(); frame = null
+                        val now = SystemClock.uptimeMillis()
+                        for (h in hls) if (h.died == 0L) h.died = now
+                        frame = null
+                        strokeDone = true
+                        performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
                         listener.onSelect(Box(box.left + loc[0], box.top + dy, box.right + loc[0], box.bottom + dy), 0, 0)
                     }
                 }
@@ -395,7 +874,25 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     }
 
     private companion object {
+        const val PEEK = 0
+        const val HALF = 1
+        const val FULL = 2
         const val DEFAULT_SHEET = 0.55f
         const val MAX_SHEET = 0.92f
+        const val ROW_DP = 56
+        const val STIFFNESS = 600f
+        val DAMPING = 2f * 0.82f * sqrt(STIFFNESS) // a little under critical damping
+
+        const val DIM_ALPHA = 0x66
+        const val DIM_MS = 260L
+        const val SWEEP_MS = 750L
+        const val WORD_IN_MS = 220L
+        const val WORD_OUT_MS = 160L
+        const val STROKE_OUT_MS = 280L
+        const val PULSE_MS = 900L
+        const val WORD_FILL_ALPHA = 0x55
+
+        fun withAlpha(color: Int, alpha: Int) = (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+        fun ease(t: Float) = 1f - (1f - t) * (1f - t)
     }
 }
