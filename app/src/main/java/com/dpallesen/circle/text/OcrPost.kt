@@ -6,6 +6,39 @@ object OcrPost {
     /** A detected text line in detector-map pixels (before scaling back). */
     data class Region(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
+    /** Mean character confidence of a recognised line (weighted by word length). */
+    fun confidence(words: List<Word>): Float {
+        val n = words.sumOf { it.text.length }
+        return if (n == 0) 0f else words.sumOf { (it.confidence * it.text.length).toDouble() }.toFloat() / n
+    }
+
+    /**
+     * True when the main model's reading of a [width] x [height] line looks wrong: low
+     * confidence, or far fewer characters than a line that long should hold (letters the
+     * model doesn't know come out as nothing).
+     */
+    fun suspicious(words: List<Word>, width: Int, height: Int): Boolean {
+        if (words.isEmpty()) return true
+        val chars = words.sumOf { it.text.length }
+        val expected = width.toFloat() / height.coerceAtLeast(1)
+        return confidence(words) < 0.93f || chars < expected * 0.8f
+    }
+
+    /** Share of the letters in [text] written in one of [scripts]. */
+    fun nativeShare(text: String, scripts: Set<Character.UnicodeScript>): Float {
+        var letters = 0
+        var native = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            if (!Character.isLetter(cp)) continue
+            letters++
+            if (Character.UnicodeScript.of(cp) in scripts) native++
+        }
+        return if (letters == 0) 0f else native.toFloat() / letters
+    }
+
     /**
      * A horizontal strip of the screen for full-screen OCR: [top] until [bottom] is read, and
      * words whose centre falls in [ownTop] until [ownBottom] are kept, so the overlap between

@@ -22,24 +22,50 @@ object Ocr {
     private const val REC_MAX_WIDTH = 3200
     private const val MIN_CONFIDENCE = 0.5f
 
+    /** A recognition model: the built-in English one, or a downloaded [ScriptPack]. */
+    private class Model(val session: OrtSession, val labels: List<String>, val pack: ScriptPack?)
+
     private var env: OrtEnvironment? = null
     private var det: OrtSession? = null
-    private var rec: OrtSession? = null
-    private var labels: List<String> = emptyList()
+    private var builtIn: Model? = null
+    private var primary: Model? = null           // Latin pack if installed, else built-in English
+    private var others: List<Model> = emptyList() // other installed scripts, tried on doubtful lines
+    private var packModels: List<Model> = emptyList()
+    private var packSignature = ""
+
+    private fun options() = OrtSession.SessionOptions().apply {
+        setIntraOpNumThreads(4)
+        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+    }
 
     @Synchronized
     fun warmUp(context: Context) {
-        if (det != null) return
-        val e = OrtEnvironment.getEnvironment()
-        val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(4)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        if (det == null) {
+            val e = OrtEnvironment.getEnvironment()
+            fun bytes(name: String) = context.assets.open("ocr/$name").use { it.readBytes() }
+            det = e.createSession(bytes("det.onnx"), options())
+            val labels = JSONArray(String(bytes("labels.json"), Charsets.UTF_8)).let { a -> List(a.length()) { a.getString(it) } }
+            builtIn = Model(e.createSession(bytes("rec.onnx"), options()), labels, null)
+            primary = builtIn
+            env = e
         }
-        fun bytes(name: String) = context.assets.open("ocr/$name").use { it.readBytes() }
-        det = e.createSession(bytes("det.onnx"), opts)
-        rec = e.createSession(bytes("rec.onnx"), opts)
-        labels = JSONArray(String(bytes("labels.json"), Charsets.UTF_8)).let { a -> List(a.length()) { a.getString(it) } }
-        env = e
+        usePacks(context)
+    }
+
+    /** Loads the downloaded script packs (only when the installed set changed). */
+    private fun usePacks(context: Context) {
+        val installed = ScriptPack.installed(context)
+        val sig = installed.joinToString(",") { it.id + ":" + it.recFile(context).lastModified() }
+        if (sig == packSignature) return
+        packModels.forEach { runCatching { it.session.close() } }
+        val e = env!!
+        packModels = installed.mapNotNull { p ->
+            runCatching { Model(e.createSession(p.recFile(context).absolutePath, options()), p.labels(context), p) }
+                .onFailure { android.util.Log.e("Ocr", "Could not load ${p.id}", it) }.getOrNull()
+        }
+        primary = packModels.firstOrNull { it.pack == ScriptPack.LATIN } ?: builtIn
+        others = packModels.filter { it.pack != ScriptPack.LATIN }
+        packSignature = sig
     }
 
     /**
@@ -64,7 +90,7 @@ object Ocr {
             if (w < 4 || h < 4) continue
             val crop = Bitmap.createBitmap(image, l, t, w.coerceAtMost(image.width - l), h.coerceAtMost(image.height - t))
             try {
-                val (words, frames) = recognize(crop)
+                val (words, frames, rtl) = read(crop)
                 if (frames == 0) continue
                 val px = crop.width.toFloat() / frames // line pixels per output frame
                 for (word in words) {
@@ -73,7 +99,8 @@ object Ocr {
                     val x1 = l + (word.lastFrame + 1.5f).coerceAtMost(frames.toFloat()) * px
                     fun sx(v: Float) = (offsetX + v * toScreen).roundToInt()
                     fun sy(v: Float) = (offsetY + v * toScreen).roundToInt()
-                    out += TextNode(word.text, Box(sx(x0), sy(t.toFloat()), sx(x1), sy((t + crop.height).toFloat())))
+                    // Right-to-left scripts come out of the model in visual order.
+                    out += TextNode(if (rtl) word.text.reversed() else word.text, Box(sx(x0), sy(t.toFloat()), sx(x1), sy((t + crop.height).toFloat())))
                 }
             } finally {
                 if (crop !== image) crop.recycle()
@@ -136,8 +163,41 @@ object Ocr {
         }
     }
 
-    /** Recognises one text line; returns its words and the number of output frames. */
-    private fun recognize(line: Bitmap): Pair<List<OcrPost.Word>, Int> {
+    /**
+     * Reads one text line with the main model; if that looks wrong and other scripts are
+     * installed, uses the most confident one whose output is actually in its own script.
+     */
+    private fun read(line: Bitmap): Triple<List<OcrPost.Word>, Int, Boolean> {
+        val input = recInput(line)
+        var main = recognize(primary!!, input)
+        // The Latin model lacks a few letters (Māori ā, ē, ī) and drops them; the English model
+        // keeps a plain letter there. Use whichever read more letters, Latin on a tie.
+        val en = builtIn!!
+        if (primary !== en) {
+            val e = recognize(en, input)
+            if (letters(e.first) > letters(main.first)) main = e
+        }
+        if (others.isEmpty() || !OcrPost.suspicious(main.first, line.width, line.height)) return Triple(main.first, main.second, false)
+        var best: Pair<List<OcrPost.Word>, Int>? = null
+        var bestPack: ScriptPack? = null
+        var bestConf = 0.6f
+        for (m in others) {
+            val r = recognize(m, input)
+            val text = r.first.joinToString("") { it.text }
+            if (OcrPost.nativeShare(text, m.pack!!.scripts) < 0.5f) continue
+            val c = OcrPost.confidence(r.first)
+            if (c > bestConf) { best = r; bestConf = c; bestPack = m.pack }
+        }
+        val pick = best ?: main
+        return Triple(pick.first, pick.second, bestPack?.rtl == true)
+    }
+
+    private fun letters(words: List<OcrPost.Word>) = words.sumOf { w -> w.text.count { it.isLetterOrDigit() } }
+
+    private class RecInput(val data: FloatArray, val width: Int)
+
+    /** Scales a line to the recogniser's height and normalises it (the same for every model). */
+    private fun recInput(line: Bitmap): RecInput {
         val w = ceil(REC_HEIGHT.toFloat() * line.width / line.height).toInt().coerceIn(16, REC_MAX_WIDTH)
         val resized = Bitmap.createScaledBitmap(line, w, REC_HEIGHT, true)
         val px = IntArray(w * REC_HEIGHT)
@@ -151,11 +211,16 @@ object Ocr {
             input[plane + i] = ((p shr 8) and 0xFF) / 127.5f - 1f
             input[2 * plane + i] = (p and 0xFF) / 127.5f - 1f
         }
+        return RecInput(input, w)
+    }
+
+    /** Recognises one prepared line; returns its words and the number of output frames. */
+    private fun recognize(model: Model, input: RecInput): Pair<List<OcrPost.Word>, Int> {
         val shape = LongArray(3)
-        val logits = run(rec!!, input, longArrayOf(1, 3, REC_HEIGHT.toLong(), w.toLong()), shape)
+        val logits = run(model.session, input.data, longArrayOf(1, 3, REC_HEIGHT.toLong(), input.width.toLong()), shape)
         val frames = shape[1].toInt()
         val classes = shape[2].toInt()
-        return OcrPost.decode(logits, frames, classes, labels) to frames
+        return OcrPost.decode(logits, frames, classes, model.labels) to frames
     }
 
     /** Runs a single-input, single-output model; [outShape] receives the output's last dimensions. */

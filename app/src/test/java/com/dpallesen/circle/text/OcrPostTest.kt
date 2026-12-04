@@ -73,4 +73,20 @@ class OcrPostTest {
         }
         for (t in tiles) assertTrue(t.bottom - t.top <= 1080)
     }
+
+    @Test fun suspiciousWhenLettersGoMissing() {
+        val good = listOf(OcrPost.Word("Hello", 0, 4, 0.99f), OcrPost.Word("world", 6, 10, 0.98f))
+        assertEquals(false, OcrPost.suspicious(good, 300, 30))
+        // A Cyrillic line read by the Latin model: confident but almost empty.
+        assertEquals(true, OcrPost.suspicious(listOf(OcrPost.Word("a.", 0, 1, 0.95f)), 600, 30))
+        assertEquals(true, OcrPost.suspicious(listOf(OcrPost.Word("Hcllo", 0, 4, 0.7f)), 150, 30))
+    }
+
+    @Test fun nativeShareCountsLettersOnly() {
+        val cyr = setOf(Character.UnicodeScript.CYRILLIC)
+        assertEquals(1f, OcrPost.nativeShare("Привет, мир!", cyr), 0.001f)
+        assertEquals(0f, OcrPost.nativeShare("pwbet, Kak reia?", cyr), 0.001f)
+        val cjk = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
+        assertTrue(OcrPost.nativeShare("東京へようこそ Tokyo", cjk) > 0.5f)
+    }
 }

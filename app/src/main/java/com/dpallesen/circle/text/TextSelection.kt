@@ -88,7 +88,21 @@ object TextSelection {
                 lines.add(mutableListOf(n))
             }
         }
-        return lines.joinToString("\n") { l -> l.sortedBy { it.box.left }.joinToString(" ") { it.text.trim() } }.trim()
+        return lines.joinToString("\n") { l ->
+            val ordered = if (isRtl(l)) l.sortedByDescending { it.box.right } else l.sortedBy { it.box.left }
+            ordered.joinToString(" ") { it.text.trim() }
+        }.trim()
+    }
+
+    /** A line is right to left when most of its words start with a right-to-left letter. */
+    private fun isRtl(line: List<TextNode>): Boolean {
+        val dirs = line.mapNotNull { n ->
+            n.text.firstOrNull { Character.isLetter(it) }?.let {
+                val d = Character.getDirectionality(it)
+                d == Character.DIRECTIONALITY_RIGHT_TO_LEFT || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+            }
+        }
+        return dirs.count { it } * 2 > dirs.size
     }
 
     /** Longest texts win: a node is dropped if an overlapping kept node already contains its text. */

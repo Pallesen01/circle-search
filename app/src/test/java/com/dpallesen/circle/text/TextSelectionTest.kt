@@ -84,4 +84,13 @@ class TextSelectionTest {
         assertEquals("a b c", TextSelection.toQuery("  a\n b\t\tc  "))
         assertEquals(10, TextSelection.toQuery("x".repeat(50), maxLen = 10).length)
     }
+
+    @Test fun rightToLeftLinesJoinFromTheRight() {
+        val words = listOf(
+            TextNode("المدينة", Box(0, 0, 100, 30)),
+            TextNode("في", Box(110, 0, 140, 30)),
+            TextNode("مرحبا", Box(150, 0, 230, 30)),
+        )
+        org.junit.Assert.assertEquals("مرحبا في المدينة", TextSelection.join(words))
+    }
 }

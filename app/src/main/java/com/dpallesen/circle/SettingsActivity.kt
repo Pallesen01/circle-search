@@ -5,6 +5,12 @@ import android.app.role.RoleManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.Toast
+import com.dpallesen.circle.text.ScriptPack
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -54,8 +60,76 @@ class SettingsActivity : Activity() {
         group.setOnCheckedChangeListener { _, id -> Prefs.setEngine(this, Engine.entries[id - 1]) }
         col.addView(group)
 
+        col.addView(text("Text languages", 18f, top = 32))
+        col.addView(text("English is built in. Download other scripts so Circle can read (and translate) them. " +
+            "Downloads come from Hugging Face and stay on your phone.", 13f, top = 4))
+        ScriptPack.entries.forEach { col.addView(packRow(it)) }
+
 
         setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    private val downloads = Executors.newSingleThreadExecutor()
+    private val running = mutableMapOf<ScriptPack, AtomicBoolean>() // pack -> cancel flag
+
+    override fun onDestroy() {
+        running.values.forEach { it.set(true) }
+        downloads.shutdown()
+        super.onDestroy()
+    }
+
+    /** One script: name, languages, size and a Download / Cancel / Delete button. */
+    private fun packRow(p: ScriptPack): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(text(p.label, 16f))
+        val detail = text("", 13f)
+        info.addView(detail)
+        row.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val button = Button(this)
+        row.addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+
+        fun mb(b: Long) = "%.0f MB".format(b / 1_000_000.0)
+        fun refresh() {
+            val cancel = running[p]
+            when {
+                cancel != null -> button.text = "Cancel"
+                p.isInstalled(this) -> { button.text = "Delete"; detail.text = "${p.languages} · installed" }
+                else -> { button.text = "Download"; detail.text = "${p.languages} · ${mb(p.bytes)}" }
+            }
+        }
+        button.setOnClickListener {
+            val cancel = running[p]
+            when {
+                cancel != null -> cancel.set(true)
+                p.isInstalled(this) -> { p.delete(this); refresh() }
+                else -> {
+                    val flag = AtomicBoolean(false)
+                    running[p] = flag
+                    refresh()
+                    downloads.execute {
+                        val result = runCatching {
+                            p.download(this, { done, total ->
+                                runOnUiThread { detail.text = "Downloading… ${done * 100 / total.coerceAtLeast(1)}% of ${mb(total)}" }
+                            }, { flag.get() })
+                        }
+                        runOnUiThread {
+                            running.remove(p)
+                            refresh()
+                            result.exceptionOrNull()?.let { e ->
+                                if (!flag.get()) Toast.makeText(this, "${p.label}: ${e.message ?: "download failed"}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        refresh()
+        return row
     }
 
     override fun onResume() {
