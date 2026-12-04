@@ -70,6 +70,11 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onCopy(text: String)
         fun onOpenInBrowser(text: String)
         fun onAction(action: Action)
+        /** Translate the selection ([selectionOnly]) or the whole screen. */
+        fun onTranslate(selectionOnly: Boolean)
+        fun onTranslateCopy()
+        fun onTranslateLanguage(anchor: View)
+        fun onTranslateClose()
         fun onClose()
     }
 
@@ -90,6 +95,20 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val message = TextView(context)
     private val progress = ProgressBar(context)
     private val hint = TextView(context)
+    private val hintRow = LinearLayout(context)       // the hint plus a Translate button
+    private val translatePill = TextView(context)
+    private val translateBar = LinearLayout(context)  // shown while the screen is translated
+    private val translateStatus = TextView(context)
+    private val translateBusy = ProgressBar(context)
+    private val originalButton = TextView(context)
+    private val translateCopy = ImageView(context)
+    private val translateClose = ImageView(context)
+    private val translateChip = TextView(context)
+    private var translating = false
+    private var statusInset = 0
+
+    /** The session puts the translation view in here (above the screenshot). */
+    val translateHolder = FrameLayout(context)
     private val snack = TextView(context)
 
     /** The session puts the results view in here. */
@@ -111,8 +130,22 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         hint.text = "Circle or tap text"
         hint.textSize = 15f
         hint.setPadding(dp(18), dp(10), dp(18), dp(10))
-        hint.visibility = GONE
-        addView(hint, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = dp(48) })
+        hintRow.visibility = GONE
+        hintRow.orientation = LinearLayout.HORIZONTAL
+        hintRow.gravity = Gravity.CENTER_VERTICAL
+        hintRow.addView(hint, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        translatePill.text = "Translate"
+        translatePill.textSize = 15f
+        translatePill.gravity = Gravity.CENTER_VERTICAL
+        translatePill.compoundDrawablePadding = dp(8)
+        translatePill.setPaddingRelative(dp(14), dp(10), dp(18), dp(10))
+        translatePill.setOnClickListener { listener.onTranslate(selectionOnly = false) }
+        hintRow.addView(translatePill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+        addView(hintRow, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = dp(48) })
+
+        translateHolder.visibility = GONE
+        addView(translateHolder, 1, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        buildTranslateBar()
 
         message.textSize = 17f
         message.gravity = Gravity.CENTER
@@ -141,6 +174,83 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
                 return insets
             }
         })
+    }
+
+    private fun buildTranslateBar() {
+        translateBar.orientation = LinearLayout.HORIZONTAL
+        translateBar.gravity = Gravity.CENTER_VERTICAL
+        translateBar.setPaddingRelative(dp(14), dp(4), dp(4), dp(4))
+        translateBar.elevation = dp(6f)
+        translateBar.visibility = GONE
+        translateBar.isClickable = true
+        translateBusy.isIndeterminate = true
+        translateBar.addView(translateBusy, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) })
+        translateStatus.textSize = 14f
+        translateStatus.maxLines = 1
+        translateStatus.setPadding(0, dp(10), dp(8), dp(10))
+        translateStatus.contentDescription = "Change the language to translate from"
+        translateStatus.setOnClickListener { listener.onTranslateLanguage(it) }
+        translateBar.addView(translateStatus, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        originalButton.text = "Original"
+        originalButton.textSize = 14f
+        originalButton.setPadding(dp(12), dp(8), dp(12), dp(8))
+        originalButton.setOnClickListener { toggleOriginal() }
+        translateBar.addView(originalButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        translateCopy.setImageResource(R.drawable.ic_copy)
+        translateCopy.contentDescription = "Copy translation"
+        translateCopy.setPadding(dp(10), dp(10), dp(10), dp(10))
+        translateCopy.setOnClickListener { listener.onTranslateCopy() }
+        translateBar.addView(translateCopy, LinearLayout.LayoutParams(dp(40), dp(40)))
+        translateClose.setImageResource(R.drawable.ic_close)
+        translateClose.contentDescription = "Close translation"
+        translateClose.setPadding(dp(10), dp(10), dp(10), dp(10))
+        translateClose.setOnClickListener { listener.onTranslateClose() }
+        translateBar.addView(translateClose, LinearLayout.LayoutParams(dp(40), dp(40)))
+        addView(translateBar, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply {
+            leftMargin = dp(12); rightMargin = dp(12)
+        })
+    }
+
+    private fun toggleOriginal() {
+        val showOriginal = translateHolder.alpha > 0.5f
+        translateHolder.animate().cancel()
+        translateHolder.animate().alpha(if (showOriginal) 0f else 1f).setDuration(180).start()
+        originalButton.text = if (showOriginal) "Translated" else "Original"
+        tick()
+    }
+
+    /** Shows or hides the translated screen (the session has put its view in [translateHolder]). */
+    fun showTranslation(on: Boolean) {
+        if (on == translating) return
+        translating = on
+        if (on) {
+            spring.cancel()
+            hideKeyboard(queryField)
+            sheet.visibility = GONE
+            hintRow.visibility = GONE
+            message.visibility = GONE
+            translateHolder.alpha = 0f
+            translateHolder.visibility = VISIBLE
+            translateHolder.animate().alpha(1f).setDuration(220).start()
+            originalButton.text = "Original"
+            translateBar.alpha = 0f
+            translateBar.visibility = VISIBLE
+            translateBar.animate().alpha(1f).setDuration(220).start()
+        } else {
+            translateHolder.animate().cancel()
+            translateHolder.visibility = GONE
+            translateBar.visibility = GONE
+            if (queryField.text.isNotEmpty() || actions.isNotEmpty()) {
+                sheet.visibility = VISIBLE
+                setVisible(0f)
+                animateTo(stateHeight())
+            } else if (shotView.hasShot) hintRow.visibility = VISIBLE
+        }
+    }
+
+    fun setTranslateStatus(text: String, busy: Boolean) {
+        translateStatus.text = if (busy) text else "$text  ▾"
+        translateBusy.visibility = if (busy) VISIBLE else GONE
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -202,7 +312,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         copyChip.setOnClickListener { listener.onCopy(queryField.text.toString()) }
         openChip.text = "Open"
         openChip.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) }
+        translateChip.text = "Translate"
+        translateChip.setOnClickListener { listener.onTranslate(selectionOnly = true) }
         chipRow.addView(copyChip, chip(first = true))
+        chipRow.addView(translateChip, chip())
         chipRow.addView(openChip, chip())
         val scroller = ChipScroller(context)
         scroller.isHorizontalScrollBarEnabled = false
@@ -238,6 +351,18 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         pageProgress.progressTintList = ColorStateList.valueOf(pal.accent)
         pageProgress.progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         progress.indeterminateTintList = ColorStateList.valueOf(pal.highlight)
+        styleChip(translatePill, R.drawable.ic_translate, pal.accentContainer, pal.onAccentContainer)
+        translatePill.textSize = 15f
+        translatePill.setPaddingRelative(dp(14), dp(10), dp(18), dp(10))
+        translateBar.background = pill(pal.surface, dp(24f))
+        translateStatus.setTextColor(pal.onSurface)
+        translateBusy.indeterminateTintList = ColorStateList.valueOf(pal.accent)
+        originalButton.setTextColor(pal.onAccentContainer)
+        originalButton.background = RippleDrawable(ColorStateList.valueOf(withAlpha(pal.onSurface, 0x33)), pill(pal.accentContainer, dp(16f)), null)
+        for (b in listOf(translateCopy, translateClose)) {
+            b.imageTintList = ColorStateList.valueOf(pal.onSurfaceVariant)
+            b.background = RippleDrawable(ColorStateList.valueOf(withAlpha(pal.onSurface, 0x33)), null, null)
+        }
         hint.setTextColor(pal.onInverseSurface)
         hint.background = pill(withAlpha(pal.inverseSurface, 0xE6))
         message.setTextColor(pal.onSurface)
@@ -252,6 +377,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         for ((i, c) in actionChips.withIndex()) styleChip(c, iconFor(actions[i]), pal.accentContainer, pal.onAccentContainer)
         if (actionChips.isEmpty()) styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
         else styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
+        styleChip(translateChip, R.drawable.ic_translate, pal.surfaceHigh, pal.onSurface)
         styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
     }
 
@@ -328,12 +454,15 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     // --- insets ---
 
     private fun onInsets(insets: WindowInsets) {
+        statusInset = maxOf(insets.getInsets(WindowInsets.Type.statusBars()).top, insets.getInsets(WindowInsets.Type.displayCutout()).top)
+        (translateBar.layoutParams as LayoutParams).topMargin = statusInset + dp(8)
+        translateBar.requestLayout()
         val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
         val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
         if (nav == navInset && ime == imeInset) return
         navInset = nav
         imeInset = ime
-        hint.translationY = -navInset.toFloat()
+        hintRow.translationY = -navInset.toFloat()
         if (sheet.visibility == VISIBLE && !dragging) {
             spring.cancel()
             setVisible(stateHeight())
@@ -516,7 +645,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         snapIndex = HALF
         message.visibility = GONE
         progress.visibility = GONE
-        hint.visibility = GONE
+        hintRow.visibility = GONE
+        translating = false
+        translateHolder.visibility = GONE
+        translateBar.visibility = GONE
         snack.visibility = GONE
         pageProgress.visibility = GONE
         queryField.setText("")
@@ -527,14 +659,14 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         message.visibility = GONE
         progress.visibility = GONE
         shotView.setShot(b)
-        hint.alpha = 0f
-        hint.visibility = VISIBLE
-        hint.animate().alpha(1f).setStartDelay(250).setDuration(200).start()
+        hintRow.alpha = 0f
+        hintRow.visibility = VISIBLE
+        hintRow.animate().alpha(1f).setStartDelay(250).setDuration(200).start()
     }
 
     fun showMessage(text: String) {
         progress.visibility = GONE
-        hint.visibility = GONE
+        hintRow.visibility = GONE
         sheet.visibility = GONE
         message.text = "$text\n\nTap to close"
         message.visibility = VISIBLE
@@ -567,7 +699,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     /** Shows the sheet with [query]; [withResults] makes room for the results panel. */
     fun showSheet(query: String, withResults: Boolean) {
         progress.visibility = GONE
-        hint.visibility = GONE
+        hintRow.visibility = GONE
         if (queryField.text.toString() != query) {
             queryField.setText(query)
             queryField.setSelection(queryField.text.length)
@@ -587,6 +719,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
 
     /** Back: collapses the sheet one size; false when the overlay should close instead. */
     fun onBack(): Boolean {
+        if (translating) {
+            listener.onTranslateClose()
+            return true
+        }
         if (sheet.visibility != VISIBLE || resultsArea.visibility != VISIBLE || snapIndex == PEEK) return false
         snapIndex--
         animateTo(snapHeights()[snapIndex])
@@ -725,6 +861,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
      */
     private inner class ShotView(context: Context) : View(context) {
         private var shot: Bitmap? = null
+        val hasShot get() = shot != null
         private val path = Path() // in view coordinates, as drawn by the finger
         private val pathBounds = RectF()
         private val xs = mutableListOf<Float>()
@@ -923,8 +1060,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
                 MotionEvent.ACTION_DOWN -> {
                     path.reset(); xs.clear(); ys.clear()
                     strokeDone = false; strokeEndedAt = 0L
-                    hint.animate().cancel()
-                    hint.visibility = GONE
+                    hintRow.animate().cancel()
+                    hintRow.visibility = GONE
                     path.moveTo(e.x, e.y); xs.add(e.x); ys.add(e.y)
                 }
                 MotionEvent.ACTION_MOVE -> {

@@ -29,6 +29,12 @@ import com.dpallesen.circle.search.ResultsView
 import com.dpallesen.circle.text.Action
 import com.dpallesen.circle.text.Actions
 import com.dpallesen.circle.text.AssistReader
+import com.dpallesen.circle.text.Blocks
+import com.dpallesen.circle.translate.Colors
+import com.dpallesen.circle.translate.TranslatePage
+import com.dpallesen.circle.translate.TranslateView
+import android.widget.PopupMenu
+import java.io.ByteArrayOutputStream
 import com.dpallesen.circle.text.Code
 import com.dpallesen.circle.text.Codes
 import com.dpallesen.circle.text.Box
@@ -40,12 +46,14 @@ import com.dpallesen.circle.ui.CircleView
 import java.util.concurrent.Executors
 
 /** One "circle" session: shown when the assistant gesture is used. */
-class CircleSession(context: Context) : VoiceInteractionSession(context), CircleView.Listener {
+class CircleSession(context: Context) : VoiceInteractionSession(context), CircleView.Listener, TranslateView.Listener {
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var view: CircleView
     private lateinit var results: ResultsView
+    private var translator: TranslateView? = null
+    private var translation: List<String> = emptyList()
 
     private var shot: Bitmap? = null
     private var nodes: List<TextNode> = emptyList()   // text the app reported (assist structure)
@@ -162,6 +170,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onHide() {
         super.onHide()
+        closeTranslation()
         generation++
         main.removeCallbacks(searchRunnable)
         results.close()
@@ -351,6 +360,99 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onClose() = hide()
 
+    // --- translation ---
+
+    override fun onTranslate(selectionOnly: Boolean) {
+        val b = shot ?: return
+        val run = {
+            val words = if (selectionOnly && selected.isNotEmpty()) selected.toList() else allWords.orEmpty()
+            if (words.isEmpty()) view.toast("No text to translate") else startTranslation(b, words)
+        }
+        if (allWords == null && fullOcrRunning) {
+            view.showProgress(true)
+            pendingSelection = { view.showProgress(false); run() }
+        } else run()
+    }
+
+    /** Builds the page off the main thread (paragraphs, colours, JPEG), then translates it. */
+    private fun startTranslation(b: Bitmap, words: List<TextNode>) {
+        val g = generation
+        view.showProgress(true)
+        worker.execute {
+            val page = runCatching {
+                val f = bitmapPerScreenPx(b)
+                val styled = Blocks.group(words).map { block ->
+                    val box = block.box.padded(3)
+                    val inBitmap = Box((box.left * f).toInt(), (box.top * f).toInt(), (box.right * f).toInt(), (box.bottom * f).toInt())
+                    val (bg, fg) = Colors.sample(b, inBitmap)
+                    TranslatePage.Styled(block.copy(box = box), bg, fg)
+                }
+                val jpeg = ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+                val screenW = context.resources.displayMetrics.widthPixels
+                Triple(styled, jpeg, screenW)
+            }.onFailure { Log.e(TAG, "Could not build translation page", it) }.getOrNull()
+            main.post {
+                if (g != generation) return@post
+                view.showProgress(false)
+                if (page == null || page.first.isEmpty()) {
+                    view.toast("No text to translate")
+                    return@post
+                }
+                val (styled, jpeg, screenW) = page
+                translation = styled.map { it.block.text }
+                val t = translator ?: TranslateView(context, this).also {
+                    translator = it
+                    view.translateHolder.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                }
+                t.coverUntilFirstPaint(Color.TRANSPARENT) // the screenshot underneath shows until the page paints
+                view.setTranslateStatus("Detecting language…", true)
+                view.showTranslation(true)
+                t.start({ token -> TranslatePage.html(styled, screenW, token) }, jpeg)
+            }
+        }
+    }
+
+    private fun closeTranslation() {
+        translator?.close()
+        translation = emptyList()
+        view.showTranslation(false)
+    }
+
+    override fun onTranslateClose() = closeTranslation()
+
+    override fun onTranslateCopy() {
+        val text = translation.joinToString("\n\n").trim()
+        if (text.isEmpty()) return
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Translation", text))
+        view.toast("Translation copied", confirm = true)
+    }
+
+    override fun onTranslateLanguage(anchor: View) {
+        val t = translator ?: return
+        t.sourceLanguages { langs ->
+            if (langs.isEmpty()) return@sourceLanguages
+            val menu = PopupMenu(context, anchor)
+            menu.menu.add(0, -1, 0, "Translate from…").isEnabled = false
+            langs.forEachIndexed { i, (code, name) -> menu.menu.add(0, i, i + 1, if (code == t.sourceLanguage) "✓ $name" else name) }
+            menu.setOnMenuItemClickListener { item ->
+                langs.getOrNull(item.itemId)?.let { t.retranslate(it.first) }
+                true
+            }
+            menu.show()
+        }
+    }
+
+    override fun onTranslateStatus(text: String, busy: Boolean) = view.setTranslateStatus(text, busy)
+
+    override fun onTranslateError(message: String) {
+        closeTranslation()
+        view.toast(message)
+    }
+
+    override fun onTranslated(texts: List<String>) {
+        translation = texts
+    }
+
     private fun openUrl(url: String) {
         try {
             startAssistantActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -362,6 +464,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun onBack() {
+        // view.onBack() closes a translation first.
         if (!view.onBack()) hide()
     }
 
