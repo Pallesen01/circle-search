@@ -43,7 +43,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.dpallesen.circle.R
-import com.dpallesen.circle.search.Engine
 import com.dpallesen.circle.text.Box
 import com.dpallesen.circle.text.TextSelection
 import kotlin.math.PI
@@ -65,7 +64,6 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         /** A circle ([box] set) or a tap ([box] null, [tapX]/[tapY] set), in screen pixels. */
         fun onSelect(box: Box?, tapX: Int, tapY: Int)
         fun onQuerySubmitted(text: String)
-        fun onEngineToggle()
         fun onCopy(text: String)
         fun onOpenInBrowser(text: String)
         fun onClose()
@@ -78,7 +76,6 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val queryBox = FrameLayout(context)
     private val queryField = EditText(context)
     private val clearButton = ImageView(context)
-    private val engineChip = TextView(context)
     private val copyChip = TextView(context)
     private val openChip = TextView(context)
     private val resultsArea = FrameLayout(context)
@@ -195,13 +192,11 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         row.gravity = Gravity.CENTER_VERTICAL
         // The row also works as a drag handle.
         row.setOnTouchListener { _, e -> dragSheet(e) }
-        engineChip.setOnClickListener { listener.onEngineToggle() }
         copyChip.text = "Copy"
         copyChip.setOnClickListener { listener.onCopy(queryField.text.toString()) }
         openChip.text = "Open"
         openChip.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) }
-        row.addView(engineChip, chip(first = true))
-        row.addView(copyChip, chip())
+        row.addView(copyChip, chip(first = true))
         row.addView(openChip, chip())
         sheet.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(ROW_DP)))
 
@@ -229,8 +224,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         queryField.setCompoundDrawablesRelative(icon(R.drawable.ic_search, pal.onSurfaceVariant, 20), null, null, null)
         clearButton.imageTintList = ColorStateList.valueOf(pal.onSurfaceVariant)
         clearButton.background = RippleDrawable(ColorStateList.valueOf(withAlpha(pal.onSurface, 0x33)), null, null)
-        styleChip(engineChip, R.drawable.ic_swap, pal.accentContainer, pal.onAccentContainer)
-        styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
+        styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
         styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
         resultsArea.setBackgroundColor(pal.surface)
         pageProgress.progressTintList = ColorStateList.valueOf(pal.accent)
@@ -417,10 +411,6 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     }
 
     // --- public API ---
-
-    fun setEngine(e: Engine) {
-        engineChip.text = e.label
-    }
 
     fun reset() {
         spring.cancel()

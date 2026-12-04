@@ -92,7 +92,6 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         engine = Prefs.engine(context)
         view.reset()
         results.coverColor = view.surfaceColor
-        view.setEngine(engine)
         if (showFlags and SHOW_WITH_SCREENSHOT == 0) {
             view.showMessage("Turn on \"Use screenshot\" for the assistant app in Settings to circle the screen.")
             return
@@ -261,7 +260,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private fun search(query: String) {
         if (query.isBlank()) return
         view.showSheet(query, withResults = true)
-        results.load(engine.urlFor(query))
+        results.load(engine.urlFor(query, embedded = true))
     }
 
     // --- actions ---
@@ -272,12 +271,6 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         search(currentQuery)
     }
 
-    override fun onEngineToggle() {
-        engine = engine.other()
-        Prefs.setEngine(context, engine)
-        view.setEngine(engine)
-        if (currentQuery.isNotEmpty()) search(currentQuery)
-    }
 
     override fun onCopy(text: String) {
         if (text.isBlank()) return
