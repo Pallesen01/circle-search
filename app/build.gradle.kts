@@ -63,5 +63,6 @@ configurations.configureEach {
 dependencies {
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    implementation("com.google.zxing:core:3.5.3") // QR/barcode decoding, pure Java, Apache-2.0
     testImplementation("junit:junit:4.13.2")
 }

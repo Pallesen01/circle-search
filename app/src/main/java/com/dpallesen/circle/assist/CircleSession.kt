@@ -8,7 +8,9 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.net.wifi.WifiNetworkSuggestion
 import android.os.Bundle
+import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.service.voice.VoiceInteractionSession
@@ -24,7 +26,11 @@ import android.window.BackEvent
 import com.dpallesen.circle.Prefs
 import com.dpallesen.circle.search.Engine
 import com.dpallesen.circle.search.ResultsView
+import com.dpallesen.circle.text.Action
+import com.dpallesen.circle.text.Actions
 import com.dpallesen.circle.text.AssistReader
+import com.dpallesen.circle.text.Code
+import com.dpallesen.circle.text.Codes
 import com.dpallesen.circle.text.Box
 import com.dpallesen.circle.text.Ocr
 import com.dpallesen.circle.text.TextAlign
@@ -53,6 +59,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     // Whole-screen OCR started as soon as the screenshot arrives, so selections are instant.
     private var allWords: List<TextNode>? = null
+    private var allCodes: List<Code> = emptyList()    // QR codes and barcodes on screen
     private var fullOcrRunning = false
     private var pendingSelection: (() -> Unit)? = null // a selection made before it finished
 
@@ -124,6 +131,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         fullOcrRunning = true
         worker.execute {
             val start = System.nanoTime()
+            val codes = runCatching { Codes.find(b, 1f / bitmapPerScreenPx(b)) }
+                .onFailure { Log.e(TAG, "Code scan failed", it) }.getOrDefault(emptyList())
             val words = runCatching {
                 Ocr.screenWords(context, b, 1f / bitmapPerScreenPx(b)) { g != generation }
             }.onFailure { Log.e(TAG, "Screen OCR failed", it) }.getOrNull()
@@ -132,6 +141,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
                 if (g != generation) return@post
                 fullOcrRunning = false
                 allWords = words
+                allCodes = codes
                 pendingSelection?.let { pendingSelection = null; it() }
             }
         }
@@ -139,6 +149,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     private fun resetOcr() {
         allWords = null
+        allCodes = emptyList()
         fullOcrRunning = false
         pendingSelection = null
     }
@@ -190,6 +201,14 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun onTap(x: Int, y: Int) {
+        // A tap on a QR code or barcode selects it.
+        allCodes.firstOrNull { it.box.contains(x, y) }?.let { c ->
+            region = c.box
+            candidates = emptyList()
+            selected.clear()
+            update()
+            return
+        }
         // Tapping a word in the current area toggles it.
         TextSelection.wordNear(candidates, x, y)?.let { w ->
             if (!selected.remove(w)) selected.add(w)
@@ -250,8 +269,13 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private fun update() {
         // Positions come from OCR; spelling comes from the app's own text where it reports it.
         val text = TextAlign.refine(selected.toList(), candidates, nodes)
+        val codes = region?.let { r -> allCodes.filter { r.contains(it.box.centerX, it.box.centerY) } }.orEmpty()
         view.highlight(selected.map { it.box }, if (selected.isEmpty()) region else null)
         currentQuery = TextSelection.toQuery(text)
+        // A code that isn't a link, number or Wi-Fi login (e.g. a product barcode) becomes the query.
+        if (currentQuery.isEmpty()) codes.firstOrNull { Actions.fromCode(it.text) == null }?.let { currentQuery = TextSelection.toQuery(it.text) }
+        val actions = (codes.mapNotNull { Actions.fromCode(it.text) } + Actions.find(text)).distinct().take(5)
+        view.setActions(actions)
         view.showSheet(currentQuery, withResults = currentQuery.isNotEmpty())
         main.removeCallbacks(searchRunnable)
         if (currentQuery.isNotEmpty()) main.postDelayed(searchRunnable, 400)
@@ -285,6 +309,44 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             return
         }
         openUrl(engine.urlFor(q))
+    }
+
+    override fun onAction(action: Action) {
+        when (action) {
+            is Action.Link -> openUrl(action.url)
+            is Action.Phone -> start(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(action.number.filter { it.isDigit() || it == '+' }))))
+            is Action.Email -> start(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + action.address)))
+            is Action.Place -> start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(action.query))))
+            is Action.Wifi -> joinWifi(action)
+        }
+    }
+
+    /** Offers the network to the system ("Save network?" dialog); the password is copied too. */
+    private fun joinWifi(w: Action.Wifi) {
+        w.password?.let {
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Wi-Fi password", it))
+        }
+        val suggestion = runCatching {
+            WifiNetworkSuggestion.Builder().setSsid(w.ssid).apply { w.password?.let { setWpa2Passphrase(it) } }.build()
+        }.getOrNull()
+        if (suggestion == null) {
+            view.toast("Wi-Fi password copied", confirm = true)
+            return
+        }
+        val intent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
+            .putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(suggestion))
+        start(intent)
+    }
+
+    /** Opens [intent] in another app and closes the overlay. */
+    private fun start(intent: Intent) {
+        try {
+            startAssistantActivity(intent)
+            hide()
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not open", e)
+            view.toast("No app can open this")
+        }
     }
 
     override fun onClose() = hide()

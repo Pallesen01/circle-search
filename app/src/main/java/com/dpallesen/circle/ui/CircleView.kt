@@ -28,6 +28,7 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -38,11 +39,13 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.dpallesen.circle.R
+import com.dpallesen.circle.text.Action
 import com.dpallesen.circle.text.Box
 import com.dpallesen.circle.text.TextSelection
 import kotlin.math.PI
@@ -66,6 +69,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onQuerySubmitted(text: String)
         fun onCopy(text: String)
         fun onOpenInBrowser(text: String)
+        fun onAction(action: Action)
         fun onClose()
     }
 
@@ -76,7 +80,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val queryBox = FrameLayout(context)
     private val queryField = EditText(context)
     private val clearButton = ImageView(context)
+    private val chipRow = LinearLayout(context)
     private val copyChip = TextView(context)
+    private var actions: List<Action> = emptyList()
+    private val actionChips = mutableListOf<TextView>()
     private val openChip = TextView(context)
     private val resultsArea = FrameLayout(context)
     private val pageProgress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
@@ -187,18 +194,20 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         queryBox.addView(clearButton, LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL))
         sheet.addView(queryBox, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
 
-        val row = LinearLayout(context)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        // The row also works as a drag handle.
-        row.setOnTouchListener { _, e -> dragSheet(e) }
+        // Chips scroll sideways; a vertical drag on them still moves the sheet.
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        chipRow.gravity = Gravity.CENTER_VERTICAL
+        chipRow.setOnTouchListener { _, e -> dragSheet(e) }
         copyChip.text = "Copy"
         copyChip.setOnClickListener { listener.onCopy(queryField.text.toString()) }
         openChip.text = "Open"
         openChip.setOnClickListener { listener.onOpenInBrowser(queryField.text.toString()) }
-        row.addView(copyChip, chip(first = true))
-        row.addView(openChip, chip())
-        sheet.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, dp(ROW_DP)))
+        chipRow.addView(copyChip, chip(first = true))
+        chipRow.addView(openChip, chip())
+        val scroller = ChipScroller(context)
+        scroller.isHorizontalScrollBarEnabled = false
+        scroller.addView(chipRow, LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+        sheet.addView(scroller, LinearLayout.LayoutParams(MATCH_PARENT, dp(ROW_DP)))
 
         resultsArea.addView(resultsHolder, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         pageProgress.max = 100
@@ -224,8 +233,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         queryField.setCompoundDrawablesRelative(icon(R.drawable.ic_search, pal.onSurfaceVariant, 20), null, null, null)
         clearButton.imageTintList = ColorStateList.valueOf(pal.onSurfaceVariant)
         clearButton.background = RippleDrawable(ColorStateList.valueOf(withAlpha(pal.onSurface, 0x33)), null, null)
-        styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
-        styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
+        styleChips()
         resultsArea.setBackgroundColor(pal.surface)
         pageProgress.progressTintList = ColorStateList.valueOf(pal.accent)
         pageProgress.progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
@@ -237,6 +245,84 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         snack.setTextColor(pal.onInverseSurface)
         snack.background = pill(pal.inverseSurface)
         shotView.applyPalette()
+    }
+
+    /** Action chips go first and get the accent colour; otherwise Copy does. */
+    private fun styleChips() {
+        for ((i, c) in actionChips.withIndex()) styleChip(c, iconFor(actions[i]), pal.accentContainer, pal.onAccentContainer)
+        if (actionChips.isEmpty()) styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
+        else styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
+        styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
+    }
+
+    private fun iconFor(a: Action) = when (a) {
+        is Action.Link -> R.drawable.ic_link
+        is Action.Phone -> R.drawable.ic_call
+        is Action.Email -> R.drawable.ic_mail
+        is Action.Place -> R.drawable.ic_place
+        is Action.Wifi -> R.drawable.ic_wifi
+    }
+
+    private fun labelFor(a: Action) = when (a) {
+        is Action.Link -> android.net.Uri.parse(a.url).host?.removePrefix("www.")?.take(28) ?: "Open link"
+        is Action.Phone -> "Call ${a.number}"
+        is Action.Email -> "Email"
+        is Action.Place -> "Map"
+        is Action.Wifi -> "Join ${a.ssid.take(20)}"
+    }
+
+    /** Shows chips for [list] (links, numbers, addresses, codes) before Copy and Open. */
+    fun setActions(list: List<Action>) {
+        if (list == actions) return
+        actions = list
+        actionChips.forEach { chipRow.removeView(it) }
+        actionChips.clear()
+        for ((i, a) in list.withIndex()) {
+            val c = TextView(context)
+            c.text = labelFor(a)
+            c.maxLines = 1
+            c.setOnClickListener { listener.onAction(a) }
+            chipRow.addView(c, i, chip(first = i == 0))
+            actionChips += c
+        }
+        copyChip.layoutParams = chip(first = list.isEmpty())
+        styleChips()
+        (chipRow.parent as? HorizontalScrollView)?.scrollTo(0, 0)
+    }
+
+    /** Scrolls the chips sideways but hands vertical drags to the sheet. */
+    private inner class ChipScroller(context: Context) : HorizontalScrollView(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var vertical = false
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; vertical = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(e.rawX - downX)
+                    val dy = abs(e.rawY - downY)
+                    if (!vertical && dy > slop && dy > dx * 1.2f) {
+                        if (resultsArea.visibility != VISIBLE) return false
+                        vertical = true
+                        beginDrag(downY) // from where the finger went down
+                        return true
+                    }
+                }
+            }
+            return vertical || super.onInterceptTouchEvent(e)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (vertical) {
+                dragSheet(e)
+                if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) vertical = false
+                return true
+            }
+            return super.onTouchEvent(e)
+        }
     }
 
     // --- insets ---
@@ -304,6 +390,16 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private var dragging = false
     private var tracker: VelocityTracker? = null
 
+    /** Starts a sheet drag from a finger at [rawY] (screen pixels). */
+    private fun beginDrag(rawY: Float) {
+        spring.cancel()
+        dragStartY = rawY
+        dragStartVisible = visible
+        dragging = false
+        tracker?.recycle()
+        tracker = VelocityTracker.obtain()
+    }
+
     private fun dragSheet(e: MotionEvent): Boolean {
         if (resultsArea.visibility != VISIBLE) return false
         // Track in screen coordinates: the touched view moves with the sheet.
@@ -311,12 +407,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         try {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    spring.cancel()
-                    dragStartY = e.rawY
-                    dragStartVisible = visible
-                    dragging = false
-                    tracker?.recycle()
-                    tracker = VelocityTracker.obtain().also { it.addMovement(raw) }
+                    beginDrag(e.rawY)
+                    tracker?.addMovement(raw)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -428,6 +520,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         snack.visibility = GONE
         pageProgress.visibility = GONE
         queryField.setText("")
+        setActions(emptyList())
     }
 
     fun setScreenshot(b: Bitmap) {
