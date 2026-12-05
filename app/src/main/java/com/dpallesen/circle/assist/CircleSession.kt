@@ -67,6 +67,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private var imageEngine = ImageEngine.BING
     private var imageSeq = 0                 // bumped on each selection change, so stale uploads are dropped
     private var imageResultUrl: String? = null // the image results being shown, for Open
+    private var imageMode = false              // image results (or an upload) are showing
+    private var queryBeforeImage = ""          // the text search to go back to
     private var generation = 0
     private val searchRunnable = Runnable { search(currentQuery) }
     private var currentQuery = ""
@@ -202,6 +204,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         currentQuery = ""
         imageSeq++
         imageResultUrl = null
+        imageMode = false
+        queryBeforeImage = ""
     }
 
     // --- selection ---
@@ -293,6 +297,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private fun update() {
         imageSeq++
         imageResultUrl = null
+        setImageMode(false)
         // Positions come from OCR; spelling comes from the app's own text where it reports it.
         val text = TextAlign.refine(selected.toList(), candidates, nodes)
         val codes = region?.let { r -> allCodes.filter { r.contains(it.box.centerX, it.box.centerY) } }.orEmpty()
@@ -311,6 +316,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         if (query.isBlank()) return
         imageSeq++
         imageResultUrl = null
+        setImageMode(false)
         view.showSheet(query, withResults = true)
         results.load(engine.urlFor(query, embedded = true))
     }
@@ -384,6 +390,24 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onImageSearch() = imageSearch()
 
+    /** Back to the text search from before the image search, or an empty box to type in. */
+    override fun onBackToText() {
+        val q = queryBeforeImage
+        setImageMode(false)
+        imageSeq++ // drops an upload still running
+        imageResultUrl = null
+        currentQuery = q
+        if (q.isNotBlank()) search(q) else {
+            view.setPageProgress(100)
+            view.showSheet("", withResults = false)
+        }
+    }
+
+    private fun setImageMode(on: Boolean) {
+        imageMode = on
+        view.setImageMode(on)
+    }
+
     /** Uploads the selected area to the image search engine and shows its results in the sheet. */
     private fun imageSearch() {
         val b = shot ?: return
@@ -392,6 +416,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         val g = generation
         val seq = ++imageSeq
         imageResultUrl = null
+        if (!imageMode) queryBeforeImage = currentQuery
+        setImageMode(true)
         currentQuery = ""
         main.removeCallbacks(searchRunnable)
         view.showSheet("", withResults = true, placeholder = "Searching image · ${e.label}…")
@@ -405,8 +431,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
                 if (g != generation || seq != imageSeq) return@post
                 if (url == null) {
                     view.setPageProgress(100)
-                    view.showSheet("", withResults = false)
                     view.toast("Image search failed")
+                    onBackToText()
                     return@post
                 }
                 imageResultUrl = url
@@ -541,8 +567,9 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun onBack() {
-        // view.onBack() closes a translation first.
-        if (!view.onBack()) hide()
+        // view.onBack() closes a translation first; then Back leaves image results.
+        if (imageMode && !view.isTranslating) onBackToText()
+        else if (!view.onBack()) hide()
     }
 
     private val backCallback: OnBackInvokedCallback =

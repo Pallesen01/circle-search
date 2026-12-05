@@ -74,6 +74,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onTranslate(selectionOnly: Boolean)
         /** Reverse image search of the circled area. */
         fun onImageSearch()
+        /** Leave image results for the text search (the Image chip reads "Search" then). */
+        fun onBackToText()
         fun onTranslateCopy()
         fun onTranslateLanguage(anchor: View)
         fun onTranslateClose()
@@ -108,6 +110,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val translateChip = TextView(context)
     private val imageChip = TextView(context)
     private var translating = false
+    private var imageMode = false
     private var statusInset = 0
 
     /** The session puts the translation view in here (above the screenshot). */
@@ -319,7 +322,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         translateChip.setOnClickListener { listener.onTranslate(selectionOnly = true) }
         chipRow.addView(copyChip, chip(first = true))
         imageChip.text = "Image"
-        imageChip.setOnClickListener { listener.onImageSearch() }
+        imageChip.setOnClickListener { if (imageMode) listener.onBackToText() else listener.onImageSearch() }
         chipRow.addView(translateChip, chip())
         chipRow.addView(imageChip, chip())
         chipRow.addView(openChip, chip())
@@ -384,7 +387,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         if (actionChips.isEmpty()) styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
         else styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
         styleChip(translateChip, R.drawable.ic_translate, pal.surfaceHigh, pal.onSurface)
-        styleChip(imageChip, R.drawable.ic_image_search, pal.surfaceHigh, pal.onSurface)
+        styleChip(imageChip, if (imageMode) R.drawable.ic_search else R.drawable.ic_image_search, pal.surfaceHigh, pal.onSurface)
         styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
     }
 
@@ -403,6 +406,17 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         is Action.Place -> "Map"
         is Action.Wifi -> "Join ${a.ssid.take(20)}"
     }
+
+    /** While image results show, the Image chip becomes "Search" (back to the text search). */
+    fun setImageMode(on: Boolean) {
+        if (on == imageMode) return
+        imageMode = on
+        imageChip.text = if (on) "Search" else "Image"
+        imageChip.contentDescription = if (on) "Back to text search" else "Search with the image"
+        styleChips()
+    }
+
+    val isTranslating get() = translating
 
     /** Shows chips for [list] (links, numbers, addresses, codes) before Copy and Open. */
     fun setActions(list: List<Action>) {
@@ -660,6 +674,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         pageProgress.visibility = GONE
         queryField.setText("")
         setActions(emptyList())
+        setImageMode(false)
     }
 
     fun setScreenshot(b: Bitmap) {
