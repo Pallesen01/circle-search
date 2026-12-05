@@ -1,0 +1,6 @@
+- Image search: circle a photo, or tap Image, to search with the picture (Bing, Yandex or TinEye). Tap Search or Back to return to the text search.
+- Bing uses its dark theme in dark mode.
+- Action chips for links, numbers, emails, addresses and QR codes.
+- Translate the screen or the selection on the phone.
+- Downloadable text languages.
+- Fixed: the results area could turn see-through.

@@ -1,0 +1,18 @@
+Circle is a degoogled "Circle to Search". Long-press the home button (or swipe up from a bottom corner), circle or tap anything on screen, and see search results in a sheet over the app you're in. No Google apps or Play Services needed.
+
+<b>What it does</b>
+<ul>
+<li><b>Search text on screen:</b> words are found with on-device OCR (PaddleOCR) and highlighted in place. Tap words to add or remove them. Results come from DuckDuckGo or Brave.</li>
+<li><b>Search with an image:</b> circle a photo or anything without text, or tap Image, and Circle searches with the picture using Bing, Yandex or TinEye.</li>
+<li><b>Act on what you select:</b> chips to open links, call numbers, write emails, show addresses on a map, and join Wi-Fi from QR codes.</li>
+<li><b>Translate:</b> the whole screen or just the selection, translated on the phone by Firefox's translation engine, drawn in place over the original.</li>
+<li><b>More scripts:</b> download OCR for Latin, Chinese and Japanese, Korean, Cyrillic, Arabic, Devanagari, Thai, Greek, Tamil and Telugu text.</li>
+</ul>
+
+<b>Privacy</b>
+Text recognition and translation run on your phone. Only your search goes online: the query to the search engine you pick, or for an image search, the circled area to the image engine you pick. Results open in a private GeckoView (Mozilla) with strict tracking protection. Translation models and script packs download only when you ask.
+
+<b>Setup</b>
+Choose Circle as the digital assistant app in Settings, then turn on "Use screenshot" and "Analyse text on screen".
+
+Circle depends on non-free network services (the search engines) to show results.
