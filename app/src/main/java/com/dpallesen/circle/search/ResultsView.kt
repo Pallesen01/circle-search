@@ -30,7 +30,14 @@ class ResultsView(
     private var lastUrl: String? = null
     private var pageDone = false   // the page asked for by load() has finished loading
     private var retried = false
+    private var painted = false    // the current session has drawn something
     private val watchdog = Runnable { stalled() }
+
+    init {
+        // Draw inside the overlay window. A SurfaceView is a hole through the (see-through)
+        // window, so when Gecko didn't draw, the app underneath showed through the sheet.
+        setViewBackend(BACKEND_TEXTURE_VIEW)
+    }
 
     /** Shown instead of a white flash until the first results page paints. */
     var coverColor = 0
@@ -44,6 +51,7 @@ class ResultsView(
     private fun start(url: String) {
         val s = session ?: newSession().also {
             session = it
+            painted = false
             coverUntilFirstPaint(coverColor)
             setSession(it)
         }
@@ -84,8 +92,17 @@ class ResultsView(
         start(url)
     }
 
+    private fun painted(session: GeckoSession) {
+        if (session !== this.session) return
+        painted = true
+        if (pageDone) removeCallbacks(watchdog)
+    }
+
     private fun stalled() {
-        if (!pageDone) restart("no page after ${LOAD_TIMEOUT_MS / 1000} s")
+        when {
+            !pageDone -> restart("no page after ${LOAD_TIMEOUT_MS / 1000} s")
+            !painted -> restart("page loaded but nothing drawn after ${LOAD_TIMEOUT_MS / 1000} s")
+        }
     }
 
     private fun newSession(): GeckoSession {
@@ -118,12 +135,19 @@ class ResultsView(
                     onProgress(100)
                     if (success && session === this@ResultsView.session) {
                         pageDone = true
-                        removeCallbacks(watchdog)
+                        if (painted) removeCallbacks(watchdog)
                     }
                 }
             }
             // The content process can crash or be killed (low memory); without this the sheet stays blank.
             contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onFirstComposite(session: GeckoSession) = painted(session)
+                override fun onFirstContentfulPaint(session: GeckoSession) = painted(session)
+
+                override fun onPaintStatusReset(session: GeckoSession) {
+                    if (session === this@ResultsView.session) painted = false
+                }
+
                 override fun onCrash(session: GeckoSession) {
                     if (session === this@ResultsView.session) post { restart("content process crashed") }
                 }
