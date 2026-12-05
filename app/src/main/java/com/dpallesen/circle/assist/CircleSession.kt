@@ -308,7 +308,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     override fun onCopy(text: String) {
         if (text.isBlank()) return
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Circle", text))
-        view.toast("Copied", confirm = true)
+        view.confirm() // Android shows its own "Copied" note
     }
 
     override fun onOpenInBrowser(text: String) {
@@ -365,7 +365,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     override fun onTranslate(selectionOnly: Boolean) {
         val b = shot ?: return
         val run = {
-            val words = if (selectionOnly && selected.isNotEmpty()) selected.toList() else allWords.orEmpty()
+            val words = if (selectionOnly && selected.isNotEmpty()) selected.toList()
+            else allWords.orEmpty().filter { view.inContentArea(it.box) } // not the status or navigation bar
             if (words.isEmpty()) view.toast("No text to translate") else startTranslation(b, words)
         }
         if (allWords == null && fullOcrRunning) {
@@ -382,7 +383,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             val page = runCatching {
                 val f = bitmapPerScreenPx(b)
                 val styled = Blocks.group(words).map { block ->
-                    val box = block.box.padded(3)
+                    // Pad with the text size so big letters don't peek out from under the cover.
+                    val box = block.box.padded(maxOf(3, block.lineHeight / 6))
                     val inBitmap = Box((box.left * f).toInt(), (box.top * f).toInt(), (box.right * f).toInt(), (box.bottom * f).toInt())
                     val (bg, fg) = Colors.sample(b, inBitmap)
                     TranslatePage.Styled(block.copy(box = box), bg, fg)
@@ -424,7 +426,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         val text = translation.joinToString("\n\n").trim()
         if (text.isEmpty()) return
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Translation", text))
-        view.toast("Translation copied", confirm = true)
+        view.confirm()
     }
 
     override fun onTranslateLanguage(anchor: View) {

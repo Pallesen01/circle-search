@@ -740,6 +740,12 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         if (sheet.visibility == VISIBLE) animateTo(stateHeight())
     }
 
+    /** Haptic confirmation (e.g. after copying, where Android shows its own note). */
+    fun confirm() = performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+
+    /** True when [b] (screen pixels) is below the status bar and above the navigation bar. */
+    fun inContentArea(b: Box): Boolean = b.top >= statusInset && b.bottom <= heightPx() - navInset
+
     /** Light tick, e.g. when a word is added or removed. */
     fun tick() = performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
 

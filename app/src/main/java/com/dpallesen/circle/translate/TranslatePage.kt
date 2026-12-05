@@ -1,5 +1,7 @@
 package com.dpallesen.circle.translate
 
+import com.dpallesen.circle.text.Action
+import com.dpallesen.circle.text.Actions
 import com.dpallesen.circle.text.Block
 
 /**
@@ -27,7 +29,8 @@ html,body{margin:0;padding:0;overflow:hidden;background:#000;height:100%}
 """)
         for ((i, s) in blocks.withIndex()) {
             val b = s.block.box
-            sb.append("<div class=\"b\" data-i=\"$i\" data-l=\"${b.left}\" data-t=\"${b.top}\" data-w=\"${b.width}\" data-h=\"${b.height}\" ")
+            val keep = if (isLink(s.block.text)) " translate=\"no\"" else ""
+            sb.append("<div class=\"b\"$keep data-i=\"$i\" data-l=\"${b.left}\" data-t=\"${b.top}\" data-w=\"${b.width}\" data-h=\"${b.height}\" ")
             sb.append("data-fs=\"${(s.block.lineHeight * 0.8f).toInt()}\" style=\"background:${css(s.background)};color:${css(s.foreground)}\">")
             sb.append(escape(s.block.text))
             sb.append("</div>\n")
@@ -35,6 +38,10 @@ html,body{margin:0;padding:0;overflow:hidden;background:#000;height:100%}
         sb.append("<script>\n").append(SCRIPT.replace("TOKEN", token)).append("\n</script></body></html>")
         return sb.toString()
     }
+
+    /** Web addresses and other link-only text stay as they are. */
+    fun isLink(text: String): Boolean =
+        text.split(' ').size <= 6 && Actions.find(text).any { it is Action.Link }
 
     fun css(color: Int) = "#%06x".format(color and 0xFFFFFF)
 

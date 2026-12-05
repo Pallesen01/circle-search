@@ -65,7 +65,7 @@ object Blocks {
         val h = min(a.height, b.height).coerceAtLeast(1)
         val similarSize = max(a.height, b.height).toFloat() / h < 1.25f
         val gap = b.top - a.bottom
-        val close = gap > -h / 2 && gap < h * 0.9f
+        val close = gap > -h / 2 && gap < h * 0.7f
         val overlap = min(a.right, b.right) - max(a.left, b.left)
         val aligned = overlap > 0 || abs(a.left - b.left) < h
         return similarSize && close && aligned
