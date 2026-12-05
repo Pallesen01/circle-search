@@ -72,6 +72,8 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         fun onAction(action: Action)
         /** Translate the selection ([selectionOnly]) or the whole screen. */
         fun onTranslate(selectionOnly: Boolean)
+        /** Reverse image search of the circled area. */
+        fun onImageSearch()
         fun onTranslateCopy()
         fun onTranslateLanguage(anchor: View)
         fun onTranslateClose()
@@ -104,6 +106,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     private val translateCopy = ImageView(context)
     private val translateClose = ImageView(context)
     private val translateChip = TextView(context)
+    private val imageChip = TextView(context)
     private var translating = false
     private var statusInset = 0
 
@@ -315,7 +318,10 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         translateChip.text = "Translate"
         translateChip.setOnClickListener { listener.onTranslate(selectionOnly = true) }
         chipRow.addView(copyChip, chip(first = true))
+        imageChip.text = "Image"
+        imageChip.setOnClickListener { listener.onImageSearch() }
         chipRow.addView(translateChip, chip())
+        chipRow.addView(imageChip, chip())
         chipRow.addView(openChip, chip())
         val scroller = ChipScroller(context)
         scroller.isHorizontalScrollBarEnabled = false
@@ -378,6 +384,7 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
         if (actionChips.isEmpty()) styleChip(copyChip, R.drawable.ic_copy, pal.accentContainer, pal.onAccentContainer)
         else styleChip(copyChip, R.drawable.ic_copy, pal.surfaceHigh, pal.onSurface)
         styleChip(translateChip, R.drawable.ic_translate, pal.surfaceHigh, pal.onSurface)
+        styleChip(imageChip, R.drawable.ic_image_search, pal.surfaceHigh, pal.onSurface)
         styleChip(openChip, R.drawable.ic_open, pal.surfaceHigh, pal.onSurface)
     }
 
@@ -696,10 +703,14 @@ class CircleView(context: Context, private val listener: Listener) : FrameLayout
     /** Highlights [selected] words; [frame] outlines the circled area when no words were found. */
     fun highlight(selected: List<Box>, frame: Box?) = shotView.highlight(selected, frame)
 
-    /** Shows the sheet with [query]; [withResults] makes room for the results panel. */
-    fun showSheet(query: String, withResults: Boolean) {
+    /**
+     * Shows the sheet with [query]; [withResults] makes room for the results panel.
+     * [placeholder] is shown in the empty search box (e.g. "Image search · Bing").
+     */
+    fun showSheet(query: String, withResults: Boolean, placeholder: String = "Search") {
         progress.visibility = GONE
         hintRow.visibility = GONE
+        queryField.hint = placeholder
         if (queryField.text.toString() != query) {
             queryField.setText(query)
             queryField.setSelection(queryField.text.length)

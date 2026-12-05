@@ -2,6 +2,7 @@ package com.dpallesen.circle.search
 
 import android.content.Context
 import android.net.Uri
+import java.util.Base64
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -13,7 +14,7 @@ import org.mozilla.geckoview.GeckoView
 
 /**
  * Search results shown inside the overlay, using Mozilla's GeckoView engine.
- * Only the search engine's own pages load here; any result link is handed to [openExternal]
+ * Only the search engines' own pages (text and image) load here; any result link is handed to [openExternal]
  * so it opens in the user's browser.
  */
 class ResultsView(
@@ -96,7 +97,7 @@ class ResultsView(
                 .build()
         ).also { runtime = it }
 
-        private val searchHosts = listOf("duckduckgo.com", "search.brave.com")
+        private val searchHosts = listOf("duckduckgo.com", "search.brave.com") + ImageEngine.allHosts
 
         /**
          * Returns the URL to open in the browser, or null if [uri] is a search page that can
@@ -109,7 +110,15 @@ class ResultsView(
             val host = u.host?.lowercase().orEmpty()
             val isSearch = searchHosts.any { host == it || host.endsWith(".$it") }
             if (isSearch && u.path?.startsWith("/l/") == true) return u.getQueryParameter("uddg") ?: uri
+            if (isSearch && u.path?.startsWith("/ck/a") == true) return bingTarget(u.getQueryParameter("u")) ?: uri
             return if (isSearch) null else uri
+        }
+
+        /** Bing's click-tracking links carry the target as u=a1<base64url>. */
+        private fun bingTarget(u: String?): String? {
+            if (u == null || !u.startsWith("a1")) return null
+            return runCatching { String(Base64.getUrlDecoder().decode(u.substring(2).trimEnd('=')), Charsets.UTF_8) }
+                .getOrNull()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
         }
     }
 }

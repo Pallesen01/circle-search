@@ -25,6 +25,7 @@ import android.window.OnBackInvokedDispatcher
 import android.window.BackEvent
 import com.dpallesen.circle.Prefs
 import com.dpallesen.circle.search.Engine
+import com.dpallesen.circle.search.ImageEngine
 import com.dpallesen.circle.search.ResultsView
 import com.dpallesen.circle.text.Action
 import com.dpallesen.circle.text.Actions
@@ -44,12 +45,14 @@ import com.dpallesen.circle.text.TextNode
 import com.dpallesen.circle.text.TextSelection
 import com.dpallesen.circle.ui.CircleView
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /** One "circle" session: shown when the assistant gesture is used. */
 class CircleSession(context: Context) : VoiceInteractionSession(context), CircleView.Listener, TranslateView.Listener {
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val net = Executors.newSingleThreadExecutor() // image uploads, so OCR isn't held up
     private lateinit var view: CircleView
     private lateinit var results: ResultsView
     private var translator: TranslateView? = null
@@ -61,6 +64,9 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private val selected = LinkedHashSet<TextNode>()
     private var region: Box? = null
     private var engine = Engine.DUCKDUCKGO
+    private var imageEngine = ImageEngine.BING
+    private var imageSeq = 0                 // bumped on each selection change, so stale uploads are dropped
+    private var imageResultUrl: String? = null // the image results being shown, for Open
     private var generation = 0
     private val searchRunnable = Runnable { search(currentQuery) }
     private var currentQuery = ""
@@ -105,6 +111,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         resetOcr()
         clearSelection()
         engine = Prefs.engine(context)
+        imageEngine = Prefs.imageEngine(context)
         view.reset()
         results.coverColor = view.surfaceColor
         if (showFlags and SHOW_WITH_SCREENSHOT == 0) {
@@ -182,6 +189,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onDestroy() {
         worker.shutdownNow()
+        net.shutdownNow()
         super.onDestroy()
     }
 
@@ -190,6 +198,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         selected.clear()
         region = null
         currentQuery = ""
+        imageSeq++
+        imageResultUrl = null
     }
 
     // --- selection ---
@@ -206,6 +216,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             selected.clear()
             selected.addAll(candidates)
             update()
+            // Nothing to read in the circled area (no text or code): search with the image instead.
+            if (selected.isEmpty() && currentQuery.isEmpty() && allCodes.none { area.contains(it.box.centerX, it.box.centerY) }) imageSearch()
         }
     }
 
@@ -276,6 +288,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun update() {
+        imageSeq++
+        imageResultUrl = null
         // Positions come from OCR; spelling comes from the app's own text where it reports it.
         val text = TextAlign.refine(selected.toList(), candidates, nodes)
         val codes = region?.let { r -> allCodes.filter { r.contains(it.box.centerX, it.box.centerY) } }.orEmpty()
@@ -292,6 +306,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     private fun search(query: String) {
         if (query.isBlank()) return
+        imageSeq++
+        imageResultUrl = null
         view.showSheet(query, withResults = true)
         results.load(engine.urlFor(query, embedded = true))
     }
@@ -314,6 +330,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     override fun onOpenInBrowser(text: String) {
         val q = TextSelection.toQuery(text)
         if (q.isEmpty()) {
+            imageResultUrl?.let { openUrl(it); return }
             view.toast("Nothing to search")
             return
         }
@@ -359,6 +376,61 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     override fun onClose() = hide()
+
+    // --- image search ---
+
+    override fun onImageSearch() = imageSearch()
+
+    /** Uploads the selected area to the image search engine and shows its results in the sheet. */
+    private fun imageSearch() {
+        val b = shot ?: return
+        val area = region ?: run { view.toast("Circle something first"); return }
+        val e = imageEngine
+        val g = generation
+        val seq = ++imageSeq
+        imageResultUrl = null
+        currentQuery = ""
+        main.removeCallbacks(searchRunnable)
+        view.showSheet("", withResults = true, placeholder = "Searching image · ${e.label}…")
+        view.setPageProgress(5)
+        net.execute {
+            val start = System.nanoTime()
+            val url = runCatching { e.upload(cropJpeg(b, area)) }
+                .onFailure { Log.e(TAG, "Image search failed (${e.label})", it) }.getOrNull()
+            if (url != null) Log.i(TAG, "Image search (${e.label}) in ${(System.nanoTime() - start) / 1_000_000} ms")
+            main.post {
+                if (g != generation || seq != imageSeq) return@post
+                if (url == null) {
+                    view.setPageProgress(100)
+                    view.showSheet("", withResults = false)
+                    view.toast("Image search failed")
+                    return@post
+                }
+                imageResultUrl = url
+                view.showSheet("", withResults = true, placeholder = "Image search · ${e.label}")
+                results.load(url)
+            }
+        }
+    }
+
+    /** [area] (screen pixels) cut from the screenshot, at most 1024 px on the long side, as JPEG. */
+    private fun cropJpeg(b: Bitmap, area: Box): ByteArray {
+        val f = bitmapPerScreenPx(b)
+        val r = Box((area.left * f).toInt(), (area.top * f).toInt(), (area.right * f).toInt(), (area.bottom * f).toInt())
+            .clampTo(b.width, b.height)
+        require(r.width >= 16 && r.height >= 16) { "area too small: ${r.width}x${r.height}" }
+        val crop = Bitmap.createBitmap(b, r.left, r.top, r.width, r.height)
+        val scale = minOf(1f, 1024f / maxOf(r.width, r.height))
+        val out = if (scale < 1f) {
+            Bitmap.createScaledBitmap(crop, (r.width * scale).roundToInt().coerceAtLeast(1), (r.height * scale).roundToInt().coerceAtLeast(1), true)
+        } else crop
+        try {
+            return ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        } finally {
+            if (out !== crop) out.recycle()
+            if (crop !== b) crop.recycle()
+        }
+    }
 
     // --- translation ---
 

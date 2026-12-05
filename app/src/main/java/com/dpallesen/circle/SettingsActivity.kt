@@ -22,6 +22,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dpallesen.circle.search.Engine
+import com.dpallesen.circle.search.ImageEngine
 
 class SettingsActivity : Activity() {
 
@@ -36,7 +37,8 @@ class SettingsActivity : Activity() {
 
         col.addView(text("Circle", 28f))
         col.addView(text("Long-press the home button (or swipe up from a bottom corner), then circle or tap text. " +
-            "Text is read on your phone. Only your search goes online, to the search engine you pick.", 15f, top = 8))
+            "Text is read on your phone. Only your search goes online, to the search engine you pick. " +
+            "Image search uploads the circled area to the image search engine you pick.", 15f, top = 8))
 
         status = text("", 15f, top = 24)
         col.addView(status)
@@ -59,6 +61,20 @@ class SettingsActivity : Activity() {
         }
         group.setOnCheckedChangeListener { _, id -> Prefs.setEngine(this, Engine.entries[id - 1]) }
         col.addView(group)
+
+        col.addView(text("Image search", 18f, top = 32))
+        col.addView(text("Circling something without text, or tapping Image, uploads the circled area here.", 13f, top = 4))
+        val imageGroup = RadioGroup(this)
+        ImageEngine.entries.forEach { e ->
+            imageGroup.addView(RadioButton(this).apply {
+                id = e.ordinal + 1
+                text = e.label
+                textSize = 16f
+                isChecked = Prefs.imageEngine(this@SettingsActivity) == e
+            })
+        }
+        imageGroup.setOnCheckedChangeListener { _, id -> Prefs.setImageEngine(this, ImageEngine.entries[id - 1]) }
+        col.addView(imageGroup)
 
         col.addView(text("Text languages", 18f, top = 32))
         col.addView(text("English is built in. Download other scripts so Circle can read (and translate) them. " +
