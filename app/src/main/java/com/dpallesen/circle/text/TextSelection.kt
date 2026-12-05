@@ -56,6 +56,19 @@ object TextSelection {
             )
     }
 
+    /**
+     * True when a circle around [area] is really of a picture: a few characters (OCR noise on
+     * a photo, e.g. a lattice read as "XX") filling a tiny part of a large area. A tight circle
+     * around a short word is still text.
+     */
+    fun looksLikePicture(words: List<TextNode>, area: Box): Boolean {
+        if (words.isEmpty()) return true
+        val chars = words.sumOf { w -> w.text.count { it.isLetterOrDigit() } }
+        if (chars > 6 || area.area == 0L) return false
+        val covered = words.sumOf { it.box.intersectionArea(area) }
+        return covered * 25 < area.area // under 4% of the area
+    }
+
     /** OCR words inside a circled area: the word's centre must be inside it. */
     fun wordsIn(words: List<TextNode>, sel: Box): List<TextNode> =
         words.filter { it.text.isNotBlank() && sel.contains(it.box.centerX, it.box.centerY) }

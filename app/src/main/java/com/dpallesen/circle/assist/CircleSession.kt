@@ -98,7 +98,9 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     override fun onCreateContentView(): View {
         view = CircleView(context, this)
-        results = ResultsView(context, { url -> openUrl(url) }, { p -> view.setPageProgress(p) })
+        results = ResultsView(context, { url -> openUrl(url) }, { p -> view.setPageProgress(p) }, {
+            view.toast("Results didn't load. Tap Open to try your browser")
+        })
         view.resultsHolder.addView(results, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         return view
     }
@@ -217,7 +219,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             selected.addAll(candidates)
             update()
             // Nothing to read in the circled area (no text or code): search with the image instead.
-            if (selected.isEmpty() && currentQuery.isEmpty() && allCodes.none { area.contains(it.box.centerX, it.box.centerY) }) imageSearch()
+            // A few stray letters on a photo (OCR noise) count as no text.
+            if (TextSelection.looksLikePicture(selected.toList(), area) && allCodes.none { area.contains(it.box.centerX, it.box.centerY) }) imageSearch()
         }
     }
 

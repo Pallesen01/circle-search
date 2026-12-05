@@ -2,6 +2,7 @@ package com.dpallesen.circle.search
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import java.util.Base64
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -21,28 +22,70 @@ class ResultsView(
     context: Context,
     private val openExternal: (String) -> Unit,
     private val onProgress: (Int) -> Unit,
+    /** Called when results still haven't loaded after a retry. */
+    private val onFailed: () -> Unit = {},
 ) : GeckoView(context) {
 
     private var session: GeckoSession? = null
+    private var lastUrl: String? = null
+    private var pageDone = false   // the page asked for by load() has finished loading
+    private var retried = false
+    private val watchdog = Runnable { stalled() }
 
     /** Shown instead of a white flash until the first results page paints. */
     var coverColor = 0
 
     fun load(url: String) {
+        lastUrl = url
+        retried = false
+        start(url)
+    }
+
+    private fun start(url: String) {
         val s = session ?: newSession().also {
             session = it
             coverUntilFirstPaint(coverColor)
             setSession(it)
         }
+        pageDone = false
+        removeCallbacks(watchdog)
+        postDelayed(watchdog, LOAD_TIMEOUT_MS)
         s.loadUri(url)
     }
 
     fun close() {
+        removeCallbacks(watchdog)
+        lastUrl = null
+        dropSession()
+    }
+
+    private fun dropSession() {
         session?.let {
             releaseSession()
             it.close()
         }
         session = null
+    }
+
+    /** Throws the session away and loads the page again in a new one, once per load(). */
+    private fun restart(reason: String) {
+        val url = lastUrl ?: return dropSession()
+        if (retried) {
+            Log.w(TAG, "Results failed again ($reason)")
+            removeCallbacks(watchdog)
+            dropSession()
+            onProgress(100)
+            onFailed()
+            return
+        }
+        Log.w(TAG, "Results: $reason, retrying in a new session")
+        retried = true
+        dropSession()
+        start(url)
+    }
+
+    private fun stalled() {
+        if (!pageDone) restart("no page after ${LOAD_TIMEOUT_MS / 1000} s")
     }
 
     private fun newSession(): GeckoSession {
@@ -71,13 +114,31 @@ class ResultsView(
             progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) = onProgress(5)
                 override fun onProgressChange(session: GeckoSession, progress: Int) = onProgress(progress)
-                override fun onPageStop(session: GeckoSession, success: Boolean) = onProgress(100)
+                override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    onProgress(100)
+                    if (success && session === this@ResultsView.session) {
+                        pageDone = true
+                        removeCallbacks(watchdog)
+                    }
+                }
+            }
+            // The content process can crash or be killed (low memory); without this the sheet stays blank.
+            contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onCrash(session: GeckoSession) {
+                    if (session === this@ResultsView.session) post { restart("content process crashed") }
+                }
+
+                override fun onKill(session: GeckoSession) {
+                    if (session === this@ResultsView.session) post { restart("content process killed") }
+                }
             }
             open(runtime(context))
         }
     }
 
     companion object {
+        private const val TAG = "ResultsView"
+        private const val LOAD_TIMEOUT_MS = 15_000L
         private var runtime: GeckoRuntime? = null
 
         /** One engine per process; starting it early makes the first results appear sooner. */
@@ -95,7 +156,18 @@ class ResultsView(
                 .remoteDebuggingEnabled(false)
                 .consoleOutput(false)
                 .build()
-        ).also { runtime = it }
+        ).also {
+            runtime = it
+            installBingDark(it)
+        }
+
+        /** Built-in extension that gives Bing its dark theme in dark mode (assets/bingdark). */
+        private fun installBingDark(r: GeckoRuntime) {
+            val c = r.webExtensionController
+            c.ensureBuiltIn("resource://android/assets/bingdark/", "bingdark@circle.dpallesen.com")
+                .then { ext -> if (ext != null) c.setAllowedInPrivateBrowsing(ext, true) else GeckoResult.fromValue(null) }
+                .exceptionally { e -> Log.w(TAG, "Bing dark theme extension not installed", e); GeckoResult.fromValue(null) }
+        }
 
         private val searchHosts = listOf("duckduckgo.com", "search.brave.com") + ImageEngine.allHosts
 

@@ -1,0 +1,9 @@
+{
+  "manifest_version": 2,
+  "name": "Circle: Bing dark theme",
+  "version": "1.0",
+  "description": "Asks Bing for its dark theme when the phone is in dark mode (Bing ignores prefers-color-scheme).",
+  "browser_specific_settings": { "gecko": { "id": "bingdark@circle.dpallesen.com" } },
+  "permissions": ["webRequest", "webRequestBlocking", "*://*.bing.com/*"],
+  "background": { "scripts": ["background.js"] }
+}

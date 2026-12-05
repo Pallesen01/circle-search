@@ -93,4 +93,17 @@ class TextSelectionTest {
         )
         org.junit.Assert.assertEquals("مرحبا في المدينة", TextSelection.join(words))
     }
+
+    @Test fun strayLettersOnAPhotoLookLikeAPicture() {
+        val area = Box(0, 0, 650, 1100)
+        org.junit.Assert.assertTrue(TextSelection.looksLikePicture(emptyList(), area))
+        // Eiffel Tower lattice read as "XX" (seen on the phone, 2026-12-05).
+        org.junit.Assert.assertTrue(TextSelection.looksLikePicture(listOf(TextNode("XX", Box(290, 840, 340, 870))), area))
+    }
+
+    @Test fun tightCircleAroundShortWordIsText() {
+        org.junit.Assert.assertFalse(TextSelection.looksLikePicture(listOf(TextNode("OK", Box(10, 10, 60, 40))), Box(0, 0, 80, 50)))
+        val lines = List(4) { TextNode("Some words here", Box(0, it * 40, 600, it * 40 + 30)) }
+        org.junit.Assert.assertFalse(TextSelection.looksLikePicture(lines, Box(0, 0, 650, 1100)))
+    }
 }
