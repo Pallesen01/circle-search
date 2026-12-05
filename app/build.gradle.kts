@@ -19,9 +19,20 @@ android {
         applicationId = "com.dpallesen.circle"
         minSdk = 33
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.7"
-        ndk { abiFilters += "arm64-v8a" }
+        versionCode = 8
+        versionName = "0.7.1"
+        // GeckoView has no 32-bit x86 build, so leave ONNX Runtime's x86 libraries out too.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+
+    // One APK per ABI plus a universal one with all three (much bigger: GeckoView per ABI).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
@@ -61,7 +72,7 @@ configurations.configureEach {
 }
 
 dependencies {
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411")
+    implementation("org.mozilla.geckoview:geckoview:161.0.20261118180411") // all ABIs
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation("com.google.zxing:core:3.5.3") // QR/barcode decoding, pure Java, Apache-2.0
     testImplementation("junit:junit:4.13.2")

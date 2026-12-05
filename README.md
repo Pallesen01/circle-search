@@ -20,12 +20,12 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 # Release signing: create keystore.properties (gitignored) with
 # storeFile, storePassword, keyAlias, keyPassword
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
-adb install -r app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk
 ```
 
 Then choose **Circle** in Settings → Default apps → Digital assistant app, and turn on "Use screenshot" and "Analyse text on screen".
 
-Only `arm64-v8a` is built.
+This builds one APK per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and a universal APK with all three, in `app/build/outputs/apk/release/`. Most phones want `arm64-v8a`; the universal one is about 2.5 times bigger.
 
 ## Third-party components
 

@@ -1,0 +1,1 @@
+- Now built for 32-bit ARM and x86_64 phones too: a universal APK plus one APK per type.
