@@ -33,6 +33,11 @@ object Ocr {
     private var packModels: List<Model> = emptyList()
     private var packSignature = ""
 
+    // Timing totals for the last screenWords() call, for the log.
+    private var detectNs = 0L
+    private var readNs = 0L
+    private var lines = 0
+
     private fun options() = OrtSession.SessionOptions().apply {
         setIntraOpNumThreads(4)
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -71,56 +76,99 @@ object Ocr {
     /**
      * Finds words in [image] (a crop of the screen) and returns them with boxes in screen
      * pixels. [offsetX]/[offsetY] are the crop's position on screen; [toScreen] converts
-     * bitmap pixels to screen pixels.
+     * bitmap pixels to screen pixels. [full] reads each line with every installed model; otherwise
+     * only the main one is used (much quicker; see [reread]).
      */
     @Synchronized
     fun words(
         context: Context, image: Bitmap, offsetX: Int, offsetY: Int, toScreen: Float = 1f,
-        cancelled: () -> Boolean = { false },
+        cancelled: () -> Boolean = { false }, full: Boolean = true,
     ): List<TextNode> {
         warmUp(context)
         val out = mutableListOf<TextNode>()
         if (cancelled()) return out
-        for (line in detect(image)) {
+        val d0 = System.nanoTime()
+        val found = detect(image)
+        detectNs += System.nanoTime() - d0
+        for (line in found) {
             if (cancelled()) break
             val l = line.left.toInt()
             val t = line.top.toInt()
             val w = (line.right - line.left).toInt()
             val h = (line.bottom - line.top).toInt()
             if (w < 4 || h < 4) continue
-            val crop = Bitmap.createBitmap(image, l, t, w.coerceAtMost(image.width - l), h.coerceAtMost(image.height - t))
-            try {
-                val (words, frames, rtl) = read(crop)
-                if (frames == 0) continue
-                val px = crop.width.toFloat() / frames // line pixels per output frame
-                for (word in words) {
-                    if (word.confidence < MIN_CONFIDENCE) continue
-                    val x0 = l + (word.firstFrame - 0.5f).coerceAtLeast(0f) * px
-                    val x1 = l + (word.lastFrame + 1.5f).coerceAtMost(frames.toFloat()) * px
-                    fun sx(v: Float) = (offsetX + v * toScreen).roundToInt()
-                    fun sy(v: Float) = (offsetY + v * toScreen).roundToInt()
-                    // Right-to-left scripts come out of the model in visual order.
-                    out += TextNode(if (rtl) word.text.reversed() else word.text, Box(sx(x0), sy(t.toFloat()), sx(x1), sy((t + crop.height).toFloat())))
-                }
-            } finally {
-                if (crop !== image) crop.recycle()
-            }
+            val r0 = System.nanoTime()
+            out += readLine(image, l, t, w, h, offsetX, offsetY, toScreen, full)
+            readNs += System.nanoTime() - r0
+            lines++
         }
         return out
     }
 
+    /** Reads the line at [l],[t] ([w] x [h] pixels of [image]); returns its words in screen pixels. */
+    private fun readLine(
+        image: Bitmap, l: Int, t: Int, w: Int, h: Int, offsetX: Int, offsetY: Int, toScreen: Float, full: Boolean,
+    ): List<TextNode> {
+        val crop = Bitmap.createBitmap(image, l, t, w.coerceAtMost(image.width - l), h.coerceAtMost(image.height - t))
+        try {
+            val (words, frames, rtl) = if (full) read(crop) else recognize(primary!!, recInput(crop)).let { Triple(it.first, it.second, false) }
+            if (frames == 0) return emptyList()
+            fun sx(v: Float) = (offsetX + v * toScreen).roundToInt()
+            fun sy(v: Float) = (offsetY + v * toScreen).roundToInt()
+            val line = Box(sx(l.toFloat()), sy(t.toFloat()), sx((l + crop.width).toFloat()), sy((t + crop.height).toFloat()))
+            val px = crop.width.toFloat() / frames // line pixels per output frame
+            return words.filter { it.confidence >= MIN_CONFIDENCE }.map { word ->
+                val x0 = l + (word.firstFrame - 0.5f).coerceAtLeast(0f) * px
+                val x1 = l + (word.lastFrame + 1.5f).coerceAtMost(frames.toFloat()) * px
+                // Right-to-left scripts come out of the model in visual order.
+                TextNode(if (rtl) word.text.reversed() else word.text, Box(sx(x0), line.top, sx(x1), line.bottom), line)
+            }
+        } finally {
+            if (crop !== image) crop.recycle()
+        }
+    }
+
+    /** True when installed script packs make [reread] worth doing (more than one model). */
+    @Synchronized
+    fun hasMoreModels(context: Context): Boolean {
+        warmUp(context)
+        return primary !== builtIn || others.isNotEmpty()
+    }
+
     /**
-     * Finds every word on the whole [screen] in overlapping strips (see [OcrPost.tiles]).
+     * Reads [lines] (screen pixels, from [TextNode.line]) of the [screen] bitmap again with every
+     * installed model: the screen pass only uses the main one. [toScreen] converts bitmap
+     * pixels to screen pixels. Returns the new words of each line.
+     */
+    @Synchronized
+    fun reread(context: Context, screen: Bitmap, lines: Collection<Box>, toScreen: Float): Map<Box, List<TextNode>> {
+        warmUp(context)
+        return lines.associateWith { b ->
+            val l = (b.left / toScreen).roundToInt().coerceIn(0, screen.width - 1)
+            val t = (b.top / toScreen).roundToInt().coerceIn(0, screen.height - 1)
+            val w = (b.width / toScreen).roundToInt()
+            val h = (b.height / toScreen).roundToInt()
+            if (w < 4 || h < 4) emptyList()
+            // Keep the line box as it was, so callers can match the words to it.
+            else readLine(screen, l, t, w, h, 0, 0, toScreen, full = true).map { it.copy(line = b) }
+        }
+    }
+
+    /**
+     * Finds every word on the whole [screen] in overlapping strips (see [OcrPost.tiles]), with
+     * the main model only; [reread] the lines that matter with the rest.
      * [toScreen] converts bitmap pixels to screen pixels. Returns null if [cancelled] turned true.
      */
     @Synchronized
     fun screenWords(context: Context, screen: Bitmap, toScreen: Float, cancelled: () -> Boolean): List<TextNode>? {
         val out = mutableListOf<TextNode>()
-        for (t in OcrPost.tiles(screen.width, screen.height)) {
+        detectNs = 0L; readNs = 0L; lines = 0
+        val tiles = OcrPost.tiles(screen.width, screen.height)
+        for (t in tiles) {
             if (cancelled()) return null
             val strip = Bitmap.createBitmap(screen, 0, t.top, screen.width, t.bottom - t.top)
             try {
-                val found = words(context, strip, 0, (t.top * toScreen).roundToInt(), toScreen, cancelled)
+                val found = words(context, strip, 0, (t.top * toScreen).roundToInt(), toScreen, cancelled, full = false)
                 val ownTop = t.ownTop * toScreen
                 val ownBottom = t.ownBottom * toScreen
                 found.filterTo(out) { it.box.centerY >= ownTop && it.box.centerY < ownBottom }
@@ -128,6 +176,8 @@ object Ocr {
                 if (strip !== screen) strip.recycle()
             }
         }
+        android.util.Log.i("Ocr", "Screen ${screen.width}x${screen.height}: ${tiles.size} tiles, $lines lines, " +
+            "detect ${detectNs / 1_000_000} ms, read ${readNs / 1_000_000} ms (${primary?.pack?.id ?: "built-in"} only)")
         return if (cancelled()) null else out
     }
 

@@ -79,6 +79,13 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     private var fullOcrRunning = false
     private var pendingSelection: (() -> Unit)? = null // a selection made before it finished
 
+    // The screen OCR reads lines with the main model only; selected lines are read again with
+    // every installed script pack before searching.
+    private var moreModels = false                 // script packs installed, so re-reading helps
+    private val rereadLines = HashSet<Box>()       // lines already read with every model
+    private var refineLines: Set<Box> = emptySet() // lines being re-read now
+    private var refineSeq = 0
+
     override fun onCreate() {
         super.onCreate()
         window.window?.let { w ->
@@ -93,8 +100,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         }
         // Back collapses the sheet a step at a time before closing.
         window.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
-        // Start the slow parts early so the first circle feels quick.
-        ResultsView.runtime(context)
+        // Load the OCR models early so the first circle feels quick. Gecko starts after the
+        // screen OCR (see startScreenOcr) so it doesn't compete with it for the CPU.
         worker.execute { runCatching { Ocr.warmUp(context) }.onFailure { Log.e(TAG, "OCR warm-up failed", it) } }
     }
 
@@ -149,19 +156,24 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         val g = generation
         fullOcrRunning = true
         worker.execute {
-            val start = System.nanoTime()
+            var start = System.nanoTime()
             val codes = runCatching { Codes.find(b, 1f / bitmapPerScreenPx(b)) }
                 .onFailure { Log.e(TAG, "Code scan failed", it) }.getOrDefault(emptyList())
+            Log.i(TAG, "Code scan: ${codes.size} codes in ${ms(start)} ms")
+            start = System.nanoTime()
             val words = runCatching {
                 Ocr.screenWords(context, b, 1f / bitmapPerScreenPx(b)) { g != generation }
             }.onFailure { Log.e(TAG, "Screen OCR failed", it) }.getOrNull()
-            if (words != null) Log.i(TAG, "Screen OCR: ${words.size} words in ${(System.nanoTime() - start) / 1_000_000} ms")
+            if (words != null) Log.i(TAG, "Screen OCR: ${words.size} words in ${ms(start)} ms")
+            val more = runCatching { Ocr.hasMoreModels(context) }.getOrDefault(false)
             main.post {
                 if (g != generation) return@post
                 fullOcrRunning = false
+                moreModels = more
                 allWords = words
                 allCodes = codes
                 pendingSelection?.let { pendingSelection = null; it() }
+                ResultsView.runtime(context) // warm up the results engine now the CPU is free
             }
         }
     }
@@ -171,7 +183,12 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         allCodes = emptyList()
         fullOcrRunning = false
         pendingSelection = null
+        moreModels = false
+        rereadLines.clear()
+        cancelRefine()
     }
+
+    private fun ms(start: Long) = (System.nanoTime() - start) / 1_000_000
 
     /** Bitmap pixels per screen pixel (the screenshot can be smaller than the screen). */
     private fun bitmapPerScreenPx(b: Bitmap): Float {
@@ -198,6 +215,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     private fun clearSelection() {
+        cancelRefine()
         candidates = emptyList()
         selected.clear()
         region = null
@@ -217,11 +235,14 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     private fun onCircle(area: Box) {
         region = area
+        val start = System.nanoTime()
+        val waited = allWords == null
         findWords(area) { words ->
             candidates = words.ifEmpty { TextSelection.nodesIn(nodes, area) }
             selected.clear()
             selected.addAll(candidates)
             update()
+            Log.i(TAG, "Circle → highlight in ${ms(start)} ms${if (waited) " (waited for screen OCR)" else ""}")
             // Nothing to read in the circled area (no text or code): search with the image instead.
             // A few stray letters on a photo (OCR noise) count as no text.
             if (TextSelection.looksLikePicture(selected.toList(), area) && allCodes.none { area.contains(it.box.centerX, it.box.centerY) }) imageSearch()
@@ -289,12 +310,13 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
             main.post {
                 if (g != generation) return@post
                 view.showProgress(false)
+                words.mapNotNullTo(rereadLines) { it.line } // read with every model already
                 done(words)
             }
         }
     }
 
-    private fun update() {
+    private fun update(searchDelay: Long = SEARCH_DELAY_MS) {
         imageSeq++
         imageResultUrl = null
         setImageMode(false)
@@ -308,8 +330,47 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         val actions = (codes.mapNotNull { Actions.fromCode(it.text) } + Actions.find(text)).distinct().take(5)
         view.setActions(actions)
         view.showSheet(currentQuery, withResults = currentQuery.isNotEmpty())
+        refine()
         main.removeCallbacks(searchRunnable)
-        if (currentQuery.isNotEmpty()) main.postDelayed(searchRunnable, 400)
+        // While the selected lines are being re-read, the search waits for the better text.
+        if (currentQuery.isNotEmpty() && refineLines.isEmpty()) main.postDelayed(searchRunnable, searchDelay)
+    }
+
+    /**
+     * Re-reads the selected lines with every installed model (the screen OCR only used the main
+     * one), then swaps the new words in and updates the selection.
+     */
+    private fun refine() {
+        val b = shot ?: return cancelRefine()
+        val lines = if (moreModels) selected.mapNotNullTo(HashSet()) { it.line } - rereadLines else emptySet()
+        if (lines == refineLines) return // already being re-read
+        cancelRefine()
+        if (lines.isEmpty()) return
+        refineLines = lines
+        val seq = refineSeq
+        val g = generation
+        val start = System.nanoTime()
+        worker.execute {
+            val fresh = runCatching { Ocr.reread(context, b, lines, 1f / bitmapPerScreenPx(b)) }
+                .onFailure { Log.e(TAG, "Re-reading lines failed", it) }.getOrDefault(emptyMap())
+            Log.i(TAG, "Re-read ${lines.size} lines in ${ms(start)} ms")
+            main.post {
+                if (g != generation || seq != refineSeq) return@post
+                refineLines = emptySet()
+                rereadLines += lines // also on failure, so it isn't retried over and over
+                allWords = allWords?.let { TextSelection.swapLines(it, emptyList(), fresh).first }
+                val (words, sel) = TextSelection.swapLines(candidates, selected, fresh)
+                candidates = words
+                selected.clear()
+                selected.addAll(sel)
+                update(searchDelay = (SEARCH_DELAY_MS - ms(start)).coerceAtLeast(0))
+            }
+        }
+    }
+
+    private fun cancelRefine() {
+        refineSeq++
+        refineLines = emptySet()
     }
 
     private fun search(query: String) {
@@ -324,6 +385,7 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     // --- actions ---
 
     override fun onQuerySubmitted(text: String) {
+        cancelRefine() // typed text wins over the re-read
         currentQuery = TextSelection.toQuery(text)
         main.removeCallbacks(searchRunnable)
         search(currentQuery)
@@ -413,8 +475,10 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
         val b = shot ?: return
         val area = region ?: run { view.toast("Circle something first"); return }
         val e = imageEngine
+        if (e == ImageEngine.BING) ResultsView.useBingDarkTheme(context)
         val g = generation
         val seq = ++imageSeq
+        cancelRefine() // its update() would leave the image results
         imageResultUrl = null
         if (!imageMode) queryBeforeImage = currentQuery
         setImageMode(true)
@@ -477,12 +541,16 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
     }
 
     /** Builds the page off the main thread (paragraphs, colours, JPEG), then translates it. */
-    private fun startTranslation(b: Bitmap, words: List<TextNode>) {
+    private fun startTranslation(b: Bitmap, picked: List<TextNode>) {
         val g = generation
+        val lines = if (moreModels) picked.mapNotNullTo(HashSet()) { it.line } - rereadLines else emptySet()
         view.showProgress(true)
         worker.execute {
             val page = runCatching {
                 val f = bitmapPerScreenPx(b)
+                // Other scripts need every model: the screen OCR only used the main one.
+                val words = if (lines.isEmpty()) picked
+                else TextSelection.swapLines(picked, emptyList(), Ocr.reread(context, b, lines, 1f / f)).first
                 val styled = Blocks.group(words).map { block ->
                     // Pad with the text size so big letters don't peek out from under the cover.
                     val box = block.box.padded(maxOf(3, block.lineHeight / 6))
@@ -590,5 +658,6 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
 
     companion object {
         private const val TAG = "CircleSession"
+        private const val SEARCH_DELAY_MS = 400L
     }
 }

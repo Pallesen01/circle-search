@@ -180,14 +180,20 @@ class ResultsView(
                 .remoteDebuggingEnabled(false)
                 .consoleOutput(false)
                 .build()
-        ).also {
-            runtime = it
-            installBingDark(it)
-        }
+        ).also { runtime = it }
 
-        /** Built-in extension that gives Bing its dark theme in dark mode (assets/bingdark). */
-        private fun installBingDark(r: GeckoRuntime) {
-            val c = r.webExtensionController
+        private var bingDark = false
+
+        /**
+         * Installs the built-in extension that gives Bing its dark theme in dark mode
+         * (assets/bingdark). Only done before the first Bing search: it starts Gecko's extension
+         * process, which would otherwise compete with OCR for the CPU.
+         */
+        @Synchronized
+        fun useBingDarkTheme(context: Context) {
+            if (bingDark) return
+            bingDark = true
+            val c = runtime(context).webExtensionController
             c.ensureBuiltIn("resource://android/assets/bingdark/", "bingdark@circle.dpallesen.com")
                 .then { ext -> if (ext != null) c.setAllowedInPrivateBrowsing(ext, true) else GeckoResult.fromValue(null) }
                 .exceptionally { e -> Log.w(TAG, "Bing dark theme extension not installed", e); GeckoResult.fromValue(null) }

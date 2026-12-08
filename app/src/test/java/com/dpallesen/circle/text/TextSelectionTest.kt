@@ -106,4 +106,17 @@ class TextSelectionTest {
         val lines = List(4) { TextNode("Some words here", Box(0, it * 40, 600, it * 40 + 30)) }
         org.junit.Assert.assertFalse(TextSelection.looksLikePicture(lines, Box(0, 0, 650, 1100)))
     }
+
+    @Test fun swapLinesReplacesReReadLinesAndKeepsTheSelection() {
+        val line1 = Box(0, 0, 300, 30)
+        val line2 = Box(0, 40, 300, 70)
+        val a = TextNode("Mori", Box(0, 0, 90, 30), line1)
+        val b = TextNode("kai", Box(100, 0, 160, 30), line1)
+        val c = TextNode("other", Box(0, 40, 100, 70), line2)
+        val a2 = TextNode("Māori", Box(0, 0, 95, 30), line1)
+        val b2 = TextNode("kai", Box(102, 0, 160, 30), line1)
+        val (words, selected) = TextSelection.swapLines(listOf(a, b, c), listOf(a, c), mapOf(line1 to listOf(a2, b2)))
+        assertEquals(listOf(a2, b2, c), words)
+        assertEquals(listOf(a2, c), selected)
+    }
 }

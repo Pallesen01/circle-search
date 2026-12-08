@@ -34,7 +34,11 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 }
 
 /** A piece of on-screen text and where it is, from the assist structure or from OCR. */
-data class TextNode(val text: String, val box: Box)
+/**
+ * A piece of text on screen. [line] is the text line OCR read it from (screen pixels), so the
+ * line can be read again with every model (see Ocr.reread); null for the app's own text.
+ */
+data class TextNode(val text: String, val box: Box, val line: Box? = null)
 
 object TextSelection {
 
@@ -67,6 +71,33 @@ object TextSelection {
         if (chars > 6 || area.area == 0L) return false
         val covered = words.sumOf { it.box.intersectionArea(area) }
         return covered * 25 < area.area // under 4% of the area
+    }
+
+    /**
+     * Puts the words of re-read lines ([reread], keyed by [TextNode.line]) in place of the words
+     * that came from those lines. Returns the new [words] and the new [selected]: a selected word
+     * on a re-read line becomes the new words of that line that overlap it.
+     */
+    fun swapLines(
+        words: List<TextNode>, selected: Collection<TextNode>, reread: Map<Box, List<TextNode>>,
+    ): Pair<List<TextNode>, List<TextNode>> {
+        val done = HashSet<Box>()
+        val newWords = mutableListOf<TextNode>()
+        for (w in words) {
+            val line = w.line
+            val fresh = if (line != null) reread[line] else null
+            if (fresh == null) newWords += w
+            else if (done.add(line!!)) newWords += fresh
+        }
+        val newSelected = LinkedHashSet<TextNode>()
+        for (w in selected) {
+            val fresh = w.line?.let { reread[it] }
+            if (fresh == null) { newSelected += w; continue }
+            fresh.filterTo(newSelected) { n ->
+                n.box.centerX in w.box.left until w.box.right || w.box.centerX in n.box.left until n.box.right
+            }
+        }
+        return newWords to newSelected.toList()
     }
 
     /** OCR words inside a circled area: the word's centre must be inside it. */
