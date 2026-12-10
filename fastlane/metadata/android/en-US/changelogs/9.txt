@@ -1,0 +1,2 @@
+- Translate works on Japanese, Chinese, Korean, Russian and other non-Latin text inside English pages, e.g. a quoted tweet.
+- Faster text selection.

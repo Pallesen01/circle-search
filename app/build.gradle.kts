@@ -19,8 +19,8 @@ android {
         applicationId = "com.dpallesen.circle"
         minSdk = 33
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7.1"
+        versionCode = 9
+        versionName = "0.7.2"
         // GeckoView has no 32-bit x86 build, so leave ONNX Runtime's x86 libraries out too.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
