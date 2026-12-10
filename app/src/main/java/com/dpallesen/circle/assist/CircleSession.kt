@@ -36,6 +36,7 @@ import com.dpallesen.circle.translate.TranslatePage
 import com.dpallesen.circle.translate.TranslateView
 import android.widget.PopupMenu
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import com.dpallesen.circle.text.Code
 import com.dpallesen.circle.text.Codes
 import com.dpallesen.circle.text.Box
@@ -578,7 +579,8 @@ class CircleSession(context: Context) : VoiceInteractionSession(context), Circle
                 t.coverUntilFirstPaint(Color.TRANSPARENT) // the screenshot underneath shows until the page paints
                 view.setTranslateStatus("Detecting language…", true)
                 view.showTranslation(true)
-                t.start({ token -> TranslatePage.html(styled, screenW, token) }, jpeg)
+                val hint = TranslatePage.foreignLanguage(translation, Locale.getDefault().language)?.first
+                t.start({ token -> TranslatePage.html(styled, screenW, token) }, jpeg, hint)
             }
         }
     }

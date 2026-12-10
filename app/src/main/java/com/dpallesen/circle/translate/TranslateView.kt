@@ -37,18 +37,24 @@ class TranslateView(context: Context, private val listener: Listener) : GeckoVie
     private var target = Locale.getDefault().language
     private var requested = false
     private var source: String? = null
+    private var hint: String? = null
     private var generation = 0
 
     init {
         setViewBackend(BACKEND_TEXTURE_VIEW) // lets it fade and hide without a black flash
     }
 
-    /** Loads [html] (with [jpeg] as the screenshot) and translates it into the phone's language. */
-    fun start(html: (token: String) -> String, jpeg: ByteArray) {
+    /**
+     * Loads [html] (with [jpeg] as the screenshot) and translates it into the phone's language.
+     * [hint] is the source language when it is known from the script, e.g. "ja" for Japanese
+     * quoted in an English article, where the engine would detect English.
+     */
+    fun start(html: (token: String) -> String, jpeg: ByteArray, hint: String? = null) {
         close()
         val g = ++generation
         requested = false
         source = null
+        this.hint = hint
         val srv = PageServer { json ->
             val texts = runCatching { JSONArray(json).let { a -> List(a.length()) { a.getString(it) } } }.getOrNull()
             if (texts != null) main.post { if (g == generation) listener.onTranslated(texts) }
@@ -113,11 +119,11 @@ class TranslateView(context: Context, private val listener: Listener) : GeckoVie
         if (!requested && detected != null) {
             requested = true
             detected.userLangTag?.let { target = it.substringBefore('-') }
-            val doc = detected.docLangTag?.substringBefore('-')
+            val doc = hint ?: detected.docLangTag?.substringBefore('-')
             when {
                 doc == null -> listener.onTranslateError("Couldn't tell what language this is")
                 doc == target -> listener.onTranslateError("This is already in ${name(target)}")
-                detected.isDocLangTagSupported == false -> listener.onTranslateError("${name(doc)} can't be translated on the phone yet")
+                hint == null && detected.isDocLangTagSupported == false -> listener.onTranslateError("${name(doc)} can't be translated on the phone yet")
                 else -> translate(s, doc, g)
             }
             return
